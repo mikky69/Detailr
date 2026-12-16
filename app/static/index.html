@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detailr – detailing, analysis, design &amp; BEME</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="importmap">
+{ "imports": {
+    "three": "/static/vendor/three/three.module.js",
+    "three/addons/": "/static/vendor/three/addons/"
+} }
+</script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><div class="logo">D</div><div>Detailr<small>Structural detailing · analysis · design · BEME</small></div></div>
+  <nav class="tabs" id="tabs">
+    <button data-view="detailing" class="active">📐 Detailing</button>
+    <button data-view="analysis">🏗️ Analysis</button>
+    <button data-view="design">🧮 Member design</button>
+    <button data-view="beme">📋 BEME</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="codeswitch" id="codeswitch" title="Design code used everywhere">
+    <button data-code="BS" class="active">British (BS)</button>
+    <button data-code="EC">Eurocode</button>
+  </div>
+  <button class="btn small btn-ghost" id="btn-project" style="background:transparent">⚙ Project &amp; title block</button>
+</header>
+
+<main>
+  <!-- ======================= DETAILING ======================= -->
+  <section class="view three-col active" id="view-detailing">
+    <aside class="side">
+      <div class="section-title">1 · Drawing</div>
+      <div class="drop" id="det-drop"><b>Drop a DXF here</b>or click to browse (ProtaStructure, AutoCAD, Revit exports)</div>
+      <input type="file" id="det-file" accept=".dxf" hidden>
+      <div class="btn-row"><button class="btn small" id="det-sample">Load sample beam detail</button></div>
+      <div id="det-fileinfo" class="small muted"></div>
+
+      <div class="section-title">2 · Sheet &amp; standard</div>
+      <div class="field"><label>Sheet size</label><select id="det-sheet"><option>A0</option><option selected>A1</option><option>A2</option><option>A3</option><option>A4</option></select></div>
+      <div class="field"><label>Scale</label><select id="det-scale"><option value="auto">Auto-fit</option></select></div>
+      <div class="field"><label>Drawing title</label><input type="text" id="det-title" value="Reinforcement details"></div>
+      <div class="field"><label>Drawing No.</label><input type="text" id="det-no" value="S-101"></div>
+      <div class="field"><label>Revision</label><input type="text" id="det-rev" value="A"></div>
+      <div class="field"><label>Status</label><select id="det-status"><option>FOR APPROVAL</option><option>PRELIMINARY</option><option>FOR CONSTRUCTION</option><option>AS BUILT</option></select></div>
+      <div class="section-title">3 · Clean-up rules</div>
+      <label class="check"><input type="checkbox" id="det-fillet" checked> Redraw bars with code bend radii</label>
+      <div class="field"><label>Default bar Ø (if unknown)</label><select id="det-bardia"><option>10</option><option>12</option><option selected>16</option><option>20</option><option>25</option></select></div>
+      <label class="check"><input type="checkbox" id="det-fit" checked> Snap text to ISO 3098 heights</label>
+      <label class="check"><input type="checkbox" id="det-mono" checked> Monochrome (print-ready)</label>
+      <label class="check"><input type="checkbox" id="det-dims" checked> Add overall dimensions</label>
+      <label class="check"><input type="checkbox" id="det-bbs" checked> Append bar bending schedule</label>
+      <label class="check"><input type="checkbox" id="det-issues" checked> Include detailing checks</label>
+      <div class="btn-row" style="margin-top:14px">
+        <button class="btn primary block" id="det-export" disabled>Generate PDF for approval</button>
+      </div>
+    </aside>
+    <div class="center">
+      <div class="toolbar">
+        <div class="tgroup"><button id="det-fit-view">⤢ Fit</button><button id="det-zin">＋</button><button id="det-zout">－</button></div>
+        <div class="tgroup"><button id="det-toggle-raw" class="">Show original</button></div>
+      </div>
+      <canvas class="view2d" id="det-canvas"></canvas>
+      <div class="statusbar" id="det-status-bar">No drawing loaded</div>
+      <div class="busy-overlay" id="det-busy"><span class="spinner dark"></span></div>
+    </div>
+    <aside class="side right">
+      <div class="section-title">Layers <span class="small muted">role → line weight</span></div>
+      <div class="tablewrap" style="max-height:220px"><table class="grid" id="det-layers"><thead><tr><th></th><th>Layer</th><th>Role</th></tr></thead><tbody></tbody></table></div>
+      <div class="section-title">Detailing checks</div>
+      <ul class="issues small" id="det-issues-list"><li class="muted" style="color:var(--muted)">Load a drawing to run checks.</li></ul>
+      <div class="section-title">Bar bending schedule (BS 8666) <button class="btn small" id="det-bbs-add">+ Row</button></div>
+      <div class="tablewrap" style="max-height:330px"><table class="grid" id="det-bbs-table"><thead><tr><th>Mark</th><th>Ø</th><th>No.</th><th>×Mbr</th><th>Shape</th><th>A</th><th>B</th><th>C</th><th class="num">L</th><th class="num">kg</th></tr></thead><tbody></tbody></table></div>
+      <div id="det-bbs-sum" class="small" style="margin-top:6px"></div>
+      <div class="btn-row"><button class="btn small" id="det-bbs-recalc">↻ Recalculate lengths</button><button class="btn small" id="det-bbs-xlsx">⬇ BBS Excel</button></div>
+    </aside>
+  </section>
+
+  <!-- ======================= ANALYSIS ======================= -->
+  <section class="view three-col" id="view-analysis">
+    <aside class="side">
+      <div class="section-title">New model</div>
+      <div class="field"><label>Template</label><select id="an-template">
+        <option value="portal">Portal frame (steel)</option>
+        <option value="truss">Roof truss</option>
+        <option value="frame2d">2D multi-storey frame</option>
+        <option value="beam">Continuous beam</option>
+        <option value="frame3d">3D building frame</option>
+      </select></div>
+      <div id="an-tparams"></div>
+      <div class="btn-row"><button class="btn primary" id="an-make">Generate</button><button class="btn" id="an-blank2">Blank 2D</button><button class="btn" id="an-blank3">Blank 3D</button></div>
+      <div class="section-title">Import line drawing</div>
+      <div class="drop" id="an-drop"><b>Drop a DXF</b>lines → members (2D elevation or 3D wireframe)</div>
+      <input type="file" id="an-file" accept=".dxf" hidden>
+      <div class="field" style="margin-top:6px"><label>Base supports</label><select id="an-support"><option value="fixed">Fixed</option><option value="pinned">Pinned</option></select></div>
+      <div class="btn-row"><button class="btn small" id="an-sample">Load sample 3D frame DXF</button></div>
+      <div class="section-title">Model tables</div>
+      <div class="tabs-inline" id="an-tabletabs"><button data-t="nodes" class="on">Nodes</button><button data-t="members">Members</button><button data-t="sections">Sections</button><button data-t="loads">Loads</button></div>
+      <div class="tablewrap" style="max-height:360px" id="an-tablehost"></div>
+      <div class="btn-row"><button class="btn small" id="an-add-row">+ Add</button></div>
+    </aside>
+    <div class="center">
+      <div class="toolbar">
+        <div class="tgroup" id="an-tools">
+          <button data-tool="select" class="on" title="Select / move (drag nodes)">↖ Select</button>
+          <button data-tool="node" title="Click to add node">● Node</button>
+          <button data-tool="member" title="Click two nodes">╱ Member</button>
+          <button data-tool="support" title="Click node to cycle support">⏚ Support</button>
+          <button data-tool="load" title="Click member (UDL) or node (point load)">⇩ Load</button>
+          <button data-tool="delete" title="Click to delete">✕ Delete</button>
+        </div>
+        <div class="tgroup"><select id="an-snap" title="Grid snap"><option value="0.25">Snap 0.25 m</option><option value="0.5" selected>Snap 0.5 m</option><option value="1">Snap 1 m</option><option value="0">No snap</option></select></div>
+        <div class="tgroup" id="an-viewmode"><button data-v="2d" class="on">2D</button><button data-v="3d">3D</button></div>
+        <div class="tgroup" id="an-show">
+          <button data-s="model" class="on">Model</button><button data-s="defl">Deflected</button><button data-s="M">BMD</button><button data-s="V">SFD</button><button data-s="N">AFD</button><button data-s="util">Utilisation</button>
+        </div>
+        <div class="tgroup"><select id="an-combo"></select></div>
+        <div class="tgroup"><button id="an-fit">⤢ Fit</button></div>
+        <div class="tgroup"><button id="an-run" class="on" style="background:var(--accent);color:var(--navy)">▶ Run analysis &amp; design</button></div>
+      </div>
+      <canvas class="view2d" id="an-canvas"></canvas>
+      <div id="three-host" style="display:none"></div>
+      <div class="statusbar" id="an-statusbar">Choose a template or start drawing</div>
+      <div class="legend" id="an-legend" style="display:none"><div>Utilisation</div><div class="bar"></div><div style="display:flex;justify-content:space-between"><span>0</span><span>0.5</span><span>1.0+</span></div></div>
+      <div class="busy-overlay" id="an-busy"><span class="spinner dark"></span></div>
+    </div>
+    <aside class="side right" id="an-right">
+      <div class="section-title">Model settings</div>
+      <div class="field"><label>Name</label><input type="text" id="an-name"></div>
+      <div class="field"><label>Steel grade</label><select id="an-grade"><option>S275</option><option>S355</option></select></div>
+      <label class="check"><input type="checkbox" id="an-sw" checked> Include self-weight in G</label>
+      <div class="section-title">Selection</div>
+      <div id="an-props" class="small muted">Click a member or node to edit it.</div>
+      <div class="section-title">Results</div>
+      <div id="an-results" class="small muted">Run the analysis to see forces, deflections and code checks.</div>
+      <div class="btn-row"><button class="btn" id="an-report">⬇ Analysis report (PDF)</button><button class="btn" id="an-save">💾 Save model</button><button class="btn" id="an-open">📂 Open</button></div>
+      <input type="file" id="an-open-file" accept=".json" hidden>
+    </aside>
+  </section>
+
+  <!-- ======================= DESIGN ======================= -->
+  <section class="view design-grid" id="view-design">
+    <aside class="side elist" id="ds-list"></aside>
+    <aside class="side" id="ds-form-host">
+      <div class="section-title" id="ds-form-title">Inputs</div>
+      <div id="ds-form"></div>
+      <div class="btn-row"><button class="btn primary" id="ds-run">Check</button><button class="btn" id="ds-opt" style="display:none">Find lightest section</button><button class="btn" id="ds-add">+ Add to calc package</button></div>
+      <div class="section-title">Calc package <span class="small muted" id="ds-pkg-count">0</span></div>
+      <div id="ds-pkg" class="small"></div>
+      <div class="btn-row"><button class="btn accent" id="ds-pdf">⬇ Calculation sheets (PDF)</button><button class="btn small" id="ds-clear">Clear</button></div>
+    </aside>
+    <div class="result" id="ds-result"><div class="empty"><div><div class="big">🧮</div>Pick an element on the left. Results update as you type.</div></div></div>
+  </section>
+
+  <!-- ======================= BEME ======================= -->
+  <section class="view beme-grid" id="view-beme">
+    <aside class="side">
+      <div class="section-title">1 · Architectural drawing</div>
+      <div class="drop" id="bm-drop"><b>Drop the floor plan DXF</b>walls, doors, windows and rooms are measured automatically</div>
+      <input type="file" id="bm-file" accept=".dxf" hidden>
+      <div class="btn-row"><button class="btn small" id="bm-sample">Load sample bungalow plan</button><button class="btn small" id="bm-manual-btn">Enter dimensions manually</button></div>
+      <div id="bm-manual" style="display:none" class="card">
+        <div class="field"><label>Length</label><div class="inp-unit"><input type="number" id="bmm-length" value="12" step="0.1"><span class="unit">m</span></div></div>
+        <div class="field"><label>Width</label><div class="inp-unit"><input type="number" id="bmm-width" value="10" step="0.1"><span class="unit">m</span></div></div>
+        <div class="field"><label>Internal walls</label><div class="inp-unit"><input type="number" id="bmm-internal_walls" value="25"><span class="unit">m</span></div></div>
+        <div class="field"><label>Doors</label><input type="number" id="bmm-doors" value="6"></div>
+        <div class="field"><label>Windows</label><input type="number" id="bmm-windows" value="9"></div>
+        <div class="field"><label>Columns</label><input type="number" id="bmm-columns" value="8"></div>
+        <button class="btn small primary" id="bmm-go">Use these quantities</button>
+      </div>
+      <div class="section-title">2 · Specification</div>
+      <div id="bm-params"></div>
+      <div class="section-title">3 · Prices (₦) <button class="btn small" id="bm-prices-toggle">Edit</button></div>
+      <div id="bm-prices" style="display:none" class="tablewrap"></div>
+    </aside>
+    <div class="center">
+      <div class="toolbar"><div class="tgroup"><button id="bm-fit">⤢ Fit</button></div></div>
+      <canvas class="view2d" id="bm-canvas"></canvas>
+      <div class="statusbar" id="bm-statusbar">No plan loaded – load a DXF or enter dimensions</div>
+      <div class="legend" id="bm-legend" style="display:none"></div>
+      <div class="busy-overlay" id="bm-busy"><span class="spinner dark"></span></div>
+    </div>
+    <aside class="side right">
+      <div class="section-title">Take-off</div>
+      <div id="bm-q" class="small muted">–</div>
+      <div class="section-title">Layer classes <span class="small muted">edit &amp; re-measure</span></div>
+      <div class="tablewrap" style="max-height:170px"><table class="grid" id="bm-layers"><thead><tr><th>Layer</th><th>Class</th></tr></thead><tbody></tbody></table></div>
+      <div class="btn-row"><button class="btn small" id="bm-remeasure">↻ Re-measure</button></div>
+      <div class="section-title">Evaluation</div>
+      <div id="bm-summary" class="small muted">–</div>
+      <div class="btn-row"><button class="btn accent" id="bm-pdf" disabled>⬇ BEME PDF</button><button class="btn" id="bm-xlsx" disabled>⬇ Excel (live formulas)</button><button class="btn" id="bm-view" disabled>View bills</button></div>
+    </aside>
+  </section>
+</main>
+
+<!-- modals -->
+<div class="modal-bg" id="modal-pdf"><div class="modal"><header><h3 id="pdf-title">PDF</h3><div><a class="btn small" id="pdf-download" download>⬇ Download</a> <button class="btn small" data-close>Close</button></div></header><div class="body"><iframe id="pdf-frame"></iframe></div></div></div>
+<div class="modal-bg" id="modal-project"><div class="modal narrow"><header><h3>Project &amp; title block</h3><button class="btn small" data-close>Close</button></header><div class="body" id="project-form"></div></div></div>
+<div class="modal-bg" id="modal-bills"><div class="modal"><header><h3>Bills of Engineering Measurement &amp; Evaluation</h3><button class="btn small" data-close>Close</button></header><div class="body" id="bills-body"></div></div></div>
+<div class="toast" id="toast"></div>
+
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

@@ -1,6 +1,49 @@
 # Detailr
-Automated detailing clean-up for ProtaStructure output. Input: DXF. Output: scaled, titled PDF.
 
-Run the demo: `pip install -r requirements.txt && python sample.py`
+Structural detailing, analysis, member design and BEME in one web app – British Standards **and** Eurocodes.
 
-Roadmap: DXF parser (ezdxf) -> rules (starters, beams, slabs) -> sheet composer -> title block designer -> PDF -> checkout.
+| Module | What it does |
+|---|---|
+| **Detailing** | Reads any DXF (ProtaStructure, AutoCAD, Revit exports), restyles it to the chosen standard (line weights by layer role, ISO 3098 text heights, monochrome print), **redraws bars with BS 8666 / EN 1992 Tab. 8.1N bend radii**, auto-scales onto A0–A4 with a BS EN ISO 5457/7200 frame, title block, revision table, general notes, scale bar and overall dimensions. Reads bar marks (`4Y16-01-200`), flags conflicts, infers shape codes and builds an editable **BS 8666 bar bending schedule** (PDF + Excel). |
+| **Analysis** | Linear-elastic 2D and 3D frame / truss analysis (direct stiffness, 6 DOF, end releases). Draw members with the mouse, edit tables, use templates (portal frame, Pratt/Howe/Warren/Fink trusses, multi-storey frames, continuous beams, 3D buildings) or **import line work from a DXF** (2D elevation or 3D wireframe). BS or EC load combinations, BMD/SFD/AFD, deflected shape, reactions, 3D view – then **every member is code-checked automatically** (steel, RC, timber) and coloured by utilisation. PDF report. |
+| **Member design** | Steel UB/UC/PFC/SHS/CHS/angles (BS 5950-1 / EN 1993-1-1 incl. LTB & interaction), purlins (cold-formed Z/C and BS empirical), truss members, bolted connections, fin plates, fillet welds, base plates, roofing sheets; RC beams, slabs, columns (biaxial, slender), pad & strip footings, foundation-type advisor (BS 8110 / EN 1992); timber joists & posts (BS 5268 / EN 1995); composite & non-composite floor beams (BS 5950-3.1 / EN 1994). Section sketches, step-by-step calcs, **calculation sheet PDF**. |
+| **BEME** | Upload the architectural floor plan DXF: walls (ext/int + thickness), doors, windows, rooms and columns are measured automatically (or enter dimensions). Produces bills (Preliminaries, Substructure, Frame, Upper floors, Roof, Blockwork, Doors & windows, Finishes, Services), general summary with contingency & VAT, and a **schedule of materials** (cement bags, sand/granite & trips, blocks, rebar tonnage & lengths, sheets, timber, paint…). Rate build-up from an editable price list. PDF + Excel with live formulas. |
+
+## Run
+
+```bash
+pip install -r requirements.txt
+uvicorn app.main:app --reload
+# open http://127.0.0.1:8000
+```
+### Deploy on Vercel
+The repo is ready for Vercel's zero-configuration FastAPI support (entrypoint `app/main.py`, Python 3.12 from `.python-version`, 60 s function timeout in `vercel.json`).
+
+1. Push this folder to GitHub (e.g. `mikky69/Detailr`).
+2. On vercel.com → **Add New… → Project** → import the repo → **Deploy** (no build command or settings needed).
+   Or from a terminal: `npm i -g vercel && vercel` (then `vercel --prod`).
+
+The server is stateless: the browser gzips each DXF and sends it with every request, so it works across serverless instances. Limits on Vercel: about **4 MB per compressed drawing** (a 20–40 MB DXF usually fits) and 60 s per request. Purge big drawings or run locally for anything larger.
+
+Docker: `docker build -t detailr . && docker run -p 8000:8000 detailr`. Works fully offline (three.js is vendored).
+
+Samples: `python samples/make_samples.py` regenerates `samples/*.dxf` (beam detail, bungalow plan, 3D frame). Tests: `pytest tests` (includes closed-form checks of the FEM and Blue-Book section properties).
+
+## Layout
+```
+detailr/            core library (usable without the web app)
+  standards.py      code families, partial factors, grades, drawing standards
+  dxf_engine.py     DXF → primitives, bar marks, shape codes, bend-radius fillets
+  sheet.py, titleblock.py   PDF sheet composer
+  sections/steel.py UB/UC/PFC/EA/SHS/CHS/purlins – properties computed from geometry
+  analysis/         frame.py (FEM), templates, dxf_import, design_link
+  design/           steel, rc, timber, composite
+  beme/             takeoff (DXF plan measurement), bills (BEME + materials)
+  reports/          calc sheets, analysis report, BEME PDF, Excel
+app/                FastAPI server + static web UI
+```
+
+## Important
+* Default BEME prices are indicative for Nigeria (Dec 2026). Cement, 12 mm rebar and 0.55 mm long-span sheets follow published market guides; **all other prices are placeholders – enter your own quotations**.
+* Design checks implement the main clauses of each code with stated simplifications (see the clause references on every check). Results must be reviewed by a competent, registered engineer before issue.
+* Section properties are computed from nominal dimensions (agree with the Blue Book to ~1–2 %).

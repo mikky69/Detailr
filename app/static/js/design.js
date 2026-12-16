@@ -1,0 +1,239 @@
+import { $, $$, state, api, apiBlob, toast, showPdf, buildForm, readForm, esc, fmt, utilColor, onCodeChange, debounce, reportInfo } from "./common.js";
+
+const steelOpts = (fams) => () => fams.flatMap((f) => (state.meta.steel[f] || []).map((n) => [n, n]));
+const conc = () => state.meta.concrete_grades.map((g) => [g, state.code === "BS" ? `${g} (fcu ${g.split("/")[1]})` : g]);
+const tgr = () => state.meta.timber_grades;
+const defConc = () => (state.code === "BS" ? "C25/30" : "C30/37");
+const num = (k, label, def, unit, step) => ({ k, label, def, unit, type: "num", step });
+const sel = (k, label, opts, def, extra = {}) => ({ k, label, type: "sel", opts, def, ...extra });
+
+const ELEMENTS = [
+  { grp: "Structural steel", items: [
+    { id: "steel-member", icon: "Ⅰ", name: "Beam / column (UB, UC, SHS…)", fields: [
+      sel("section", "Section", steelOpts(["UB", "UC", "PFC", "SHS", "CHS", "EA"]), "UB 457x191x67"), sel("grade", "Steel grade", ["S275", "S355"], "S275"),
+      num("L", "Member length", 6, "m"), num("Ly", "Buckling length y-y", 6, "m"), num("Lz", "Buckling length z-z", 6, "m"), num("L_LT", "LTB length (0 = restrained)", 6, "m"),
+      num("N", "Axial force (− compression)", 0, "kN"), num("My", "Major-axis moment", 200, "kN·m"), num("Mz", "Minor-axis moment", 0, "kN·m"), num("Vy", "Shear force", 100, "kN"),
+      num("defl_mm", "SLS deflection (from analysis)", 0, "mm"), num("defl_limit", "Deflection limit span/", 360), { k: "destabilising", label: "Destabilising load (top flange)", type: "bool", def: false }], opt: "UB" },
+    { id: "purlin", icon: "⫽", name: "Purlin (cold-formed / angle)", fields: [
+      sel("family", "Purlin type", [["Z", "Lipped Z (cold-formed)"], ["C", "Lipped C (cold-formed)"], ["ANGLE", "Angle (BS empirical)"], ["CHS", "CHS (BS empirical)"], ["SHS", "SHS/RHS (BS empirical)"]], "Z"),
+      sel("section", "Section", () => [["auto", "Auto – lightest passing"], ...steelOpts(["Purlin-Z", "Purlin-C", "EA", "CHS", "SHS"])()], "auto"),
+      num("span", "Span (rafter spacing)", 6, "m"), num("spacing", "Purlin spacing", 1.2, "m"), num("slope_deg", "Roof slope", 10, "°"),
+      num("dead", "Dead load (sheeting + services)", 0.15, "kN/m²"), num("imposed", "Imposed roof load", 0.75, "kN/m²"), num("wind_uplift", "Wind uplift (suction)", 0.8, "kN/m²"),
+      num("py", "Cold-formed yield fy", 390, "N/mm²"), num("sag_rods", "Rows of sag rods", 1), { k: "continuous", label: "Continuous over rafters (sleeved)", type: "bool", def: false }] },
+    { id: "truss-member", icon: "△", name: "Truss member", fields: [
+      sel("section", "Section", steelOpts(["EA", "SHS", "CHS", "UC"]), "L 70x70x7"), sel("grade", "Grade", ["S275", "S355"], "S275"),
+      num("L", "Length (node to node)", 2.0, "m"), num("N", "Axial force (− compression)", -60, "kN"), { k: "chord", label: "Chord member (k = 0.85)", type: "bool", def: false },
+      { k: "discontinuous", label: "Single-angle discontinuous strut", type: "bool", def: true }] },
+    { id: "bolt-group", icon: "⁘", name: "Bolted connection", fields: [
+      sel("grade", "Bolt grade", ["4.6", "8.8", "10.9"], "8.8"), sel("dia", "Bolt size M", [12, 16, 20, 22, 24, 27, 30], 20, { numeric: true }),
+      num("rows", "Rows", 3), num("cols", "Columns", 1), num("pitch", "Pitch", 70, "mm"), num("gauge", "Gauge", 90, "mm"), num("e1", "End distance e1", 40, "mm"), num("e2", "Edge distance e2", 40, "mm"),
+      num("V", "Shear force", 150, "kN"), num("ecc", "Eccentricity", 0, "mm"), num("N_t", "Tension (total)", 0, "kN"), num("plate_t", "Thinnest ply", 10, "mm"),
+      sel("plate_grade", "Plate grade", ["S275", "S355"], "S275"), num("shear_planes", "Shear planes", 1)] },
+    { id: "fin-plate", icon: "⊟", name: "Fin-plate shear connection", fields: [
+      num("V", "End shear", 120, "kN"), sel("dia", "Bolt size M", [16, 20, 24], 20, { numeric: true }), num("rows", "Bolt rows", 3), num("plate_t", "Plate thickness", 10, "mm"),
+      num("beam_tw", "Beam web thickness", 8.5, "mm"), num("weld", "Fillet weld leg", 6, "mm"), num("ecc", "Bolt line eccentricity", 50, "mm"), sel("plate_grade", "Grade", ["S275", "S355"], "S275")] },
+    { id: "fillet-weld", icon: "⌇", name: "Fillet weld", fields: [
+      num("size", "Leg length s", 6, "mm"), num("length", "Length of each run", 200, "mm"), num("sides", "Number of runs", 2), num("F", "Force", 150, "kN"), num("ecc", "Eccentricity (in plane)", 0, "mm"), sel("grade", "Parent grade", ["S275", "S355"], "S275")] },
+    { id: "base-plate", icon: "▭", name: "Column base plate", fields: [
+      sel("section", "Column", steelOpts(["UC", "UB", "SHS"]), "UC 203x203x46"), num("N", "Axial load (ULS)", 800, "kN"), num("fcu", "Foundation concrete fcu", 30, "N/mm²"), sel("plate_grade", "Plate grade", ["S275", "S355"], "S275")] },
+    { id: "roof-sheeting", icon: "⌒", name: "Roofing sheet", fields: [
+      sel("profile", "Profile", () => state.meta.sheet_profiles, state.meta?.sheet_profiles?.[0]), num("purlin_spacing", "Purlin spacing", 1.2, "m"),
+      num("dead", "Sheet self-weight", 0.05, "kN/m²"), num("imposed", "Imposed load", 0.75, "kN/m²"), num("wind_suction", "Wind suction", 0.8, "kN/m²"), num("slope_deg", "Slope", 10, "°"),
+      num("roof_length", "Roof length (along eaves)", 12, "m"), num("rafter_length", "Plan length of slope", 6, "m")] },
+  ] },
+  { grp: "Reinforced concrete", items: [
+    { id: "rc-beam", icon: "▬", name: "Beam", fields: [
+      num("b", "Width b", 300, "mm"), num("h", "Depth h", 600, "mm"), num("cover", "Cover", 30, "mm"), num("link", "Link Ø", 10, "mm"), sel("grade", "Concrete", conc, defConc),
+      num("fy", "Steel fy (blank = code default)", null, "N/mm²"), num("M_sag", "Sagging moment", 200, "kN·m"), num("M_hog", "Hogging moment", 0, "kN·m"), num("V", "Shear force", 150, "kN"),
+      num("span", "Span", 6, "m"), sel("support", "Support condition", [["ss", "Simply supported"], ["cont", "Continuous (end span)"], ["int", "Interior span"], ["cant", "Cantilever"]], "ss"),
+      num("bf", "Flange width (T-beam, optional)", null, "mm"), num("hf", "Flange depth", null, "mm")], sketch: "beam" },
+    { id: "rc-slab", icon: "▤", name: "Slab", fields: [
+      num("lx", "Short span lx", 4, "m"), num("ly", "Long span ly", 6, "m"), num("h", "Thickness", 175, "mm"), num("cover", "Cover", 25, "mm"), sel("grade", "Concrete", conc, defConc),
+      num("gk", "Dead load gk (incl. self-weight)", 5.0, "kN/m²"), num("qk", "Imposed qk", 2.5, "kN/m²"), sel("support", "Edges", [["ss", "Simply supported"], ["cont", "Continuous"]], "ss"), num("continuous_spans", "No. of continuous spans (one-way)", 1)] },
+    { id: "rc-column", icon: "▮", name: "Column", fields: [
+      num("b", "Width b", 300, "mm"), num("h", "Depth h", 300, "mm"), num("cover", "Cover", 35, "mm"), num("link", "Link Ø", 8, "mm"), sel("grade", "Concrete", conc, defConc),
+      num("N", "Axial load", 1200, "kN"), num("Mx", "Moment about x (lever h)", 40, "kN·m"), num("My", "Moment about y (lever b)", 20, "kN·m"),
+      num("lex", "Effective length lex", 3.0, "m"), num("ley", "Effective length ley", 3.0, "m"), { k: "braced", label: "Braced column", type: "bool", def: true }], sketch: "column" },
+    { id: "pad-footing", icon: "▣", name: "Pad footing", fields: [
+      num("col_b", "Column b", 300, "mm"), num("col_h", "Column h", 300, "mm"), num("Gk", "Dead load Gk", 600, "kN"), num("Qk", "Imposed load Qk", 300, "kN"), num("M", "Moment (service)", 0, "kN·m"),
+      num("q_allow", "Allowable bearing pressure", 150, "kN/m²"), num("h", "Depth (blank = auto)", null, "mm"), sel("grade", "Concrete", conc, defConc), num("cover", "Cover", 50, "mm"), num("ratio", "Length/width ratio", 1.0)], sketch: "pad" },
+    { id: "strip-footing", icon: "═", name: "Strip footing", fields: [
+      num("wall_t", "Wall thickness", 225, "mm"), num("Gk", "Dead load Gk", 60, "kN/m"), num("Qk", "Imposed load Qk", 20, "kN/m"), num("q_allow", "Allowable bearing", 100, "kN/m²"),
+      sel("grade", "Concrete", conc, "C25/30"), num("cover", "Cover", 50, "mm"), num("h", "Thickness (blank = auto)", null, "mm")] },
+    { id: "foundation-advisor", icon: "?", name: "Foundation type advisor", fields: [
+      num("N_col_kN", "Typical column load (service)", 800, "kN"), num("q_allow", "Allowable bearing pressure", 150, "kN/m²"), num("grid_x", "Column grid X", 5, "m"), num("grid_y", "Column grid Y", 5, "m"), num("n_cols", "Number of columns", 12)] },
+  ] },
+  { grp: "Timber", items: [
+    { id: "timber-beam", icon: "▭", name: "Joist / beam", fields: [
+      num("b", "Breadth b", 75, "mm"), num("h", "Depth h", 225, "mm"), sel("grade", "Strength class", tgr, "C24"), num("span", "Span", 4, "m"),
+      num("gk", "Dead UDL gk", 1.0, "kN/m"), num("qk", "Imposed UDL qk", 1.5, "kN/m"), sel("duration", "Load duration", ["permanent", "long", "medium", "short"], "medium"),
+      { k: "load_sharing", label: "Load-sharing system (≥4 at ≤610 mm)", type: "bool", def: false }, num("bearing", "Bearing length", 100, "mm"), num("service_class", "Service class", 1)] },
+    { id: "timber-column", icon: "▯", name: "Post / column", fields: [
+      num("b", "b", 100, "mm"), num("h", "h", 100, "mm"), sel("grade", "Strength class", tgr, "C24"), num("L", "Height", 2.7, "m"), num("k_eff", "Effective length factor", 1.0),
+      num("N", "Axial load", 20, "kN"), num("M", "Moment", 0, "kN·m"), sel("duration", "Load duration", ["permanent", "long", "medium", "short"], "medium")] },
+  ] },
+  { grp: "Composite / floors", items: [
+    { id: "composite-beam", icon: "⊤", name: "Composite / non-composite beam", fields: [
+      { k: "composite", label: "Composite action (shear studs)", type: "bool", def: true }, sel("section", "Steel beam", steelOpts(["UB"]), "UB 406x178x54"), sel("grade", "Grade", ["S275", "S355"], "S275"),
+      num("span", "Span", 9, "m"), num("spacing", "Beam spacing", 3, "m"), num("slab_h", "Overall slab depth", 130, "mm"), num("deck_h", "Deck profile height (0 = solid)", 50, "mm"),
+      num("rib_spacing", "Rib spacing", 300, "mm"), num("rib_width", "Mean rib width", 150, "mm"), sel("grade_c", "Concrete", conc, defConc), num("stud_d", "Stud diameter", 19, "mm"), num("stud_h", "Stud height", 100, "mm"),
+      num("studs_per_rib", "Studs per rib", 1), num("gk", "Superimposed dead (excl. beam)", 3.5, "kN/m²"), num("qk", "Imposed", 4.0, "kN/m²"), num("construction_q", "Construction load", 0.75, "kN/m²")] },
+  ] },
+];
+
+const S = { el: null, values: {}, last: null, pkg: [] };
+
+export function init() {
+  const host = $("#ds-list");
+  host.innerHTML = ELEMENTS.map((g) => `<div class="grp">${g.grp}</div>` + g.items.map((it) => `<button data-id="${it.id}"><span style="width:18px;text-align:center">${it.icon}</span>${it.name}</button>`).join("")).join("");
+  host.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => select(b.dataset.id)));
+  $("#ds-run").addEventListener("click", run);
+  $("#ds-opt").addEventListener("click", optimise);
+  $("#ds-add").addEventListener("click", () => { if (S.last) { S.pkg.push(S.last); renderPkg(); toast("Added to calculation package"); } });
+  $("#ds-clear").addEventListener("click", () => { S.pkg = []; renderPkg(); });
+  $("#ds-pdf").addEventListener("click", pdf);
+  onCodeChange(() => S.el && run());
+  select("steel-member");
+}
+
+function find(id) { for (const g of ELEMENTS) for (const it of g.items) if (it.id === id) return it; }
+
+function select(id) {
+  S.el = find(id);
+  $$("#ds-list button").forEach((b) => b.classList.toggle("on", b.dataset.id === id));
+  $("#ds-form-title").textContent = S.el.name;
+  $("#ds-opt").style.display = S.el.opt ? "" : "none";
+  buildForm($("#ds-form"), S.el.fields, S.values[id] || {}, debounce(() => run(), 300));
+  run();
+}
+
+function params() {
+  const v = readForm($("#ds-form"), S.el.fields);
+  S.values[S.el.id] = v;
+  const out = { code: state.code };
+  for (const [k, x] of Object.entries(v)) if (x !== null && x !== "") out[k] = x;
+  if (S.el.id === "foundation-advisor") delete out.code;
+  return out;
+}
+
+async function run() {
+  if (!S.el) return;
+  try {
+    const r = await api("/api/design/" + S.el.id, params());
+    S.last = r.checks ? r : null;
+    render(r);
+  } catch (e) { $("#ds-result").innerHTML = `<div class="card" style="border-color:var(--bad)"><b style="color:var(--bad)">Cannot compute:</b> ${esc(e.message)}</div>`; }
+}
+
+async function optimise() {
+  const p = params();
+  try {
+    const r = await api("/api/design/steel-optimise", { ...p, family: S.el.opt, section: undefined });
+    if (!r.section) { toast("No section in the family passes these forces.", true); return; }
+    const el = $('#ds-form [data-k="section"]'); el.value = r.section;
+    toast(`Lightest passing section: ${r.section} (${fmt(r.mass, 1)} kg/m)`);
+    run();
+  } catch (e) { toast(e.message, true); }
+}
+
+function render(r) {
+  const host = $("#ds-result");
+  if (!r.checks) { // advisor
+    host.innerHTML = `<div class="res-head"><h2>${esc(r.recommendation)}</h2></div><div class="card">${esc(r.reason)}<br><span class="muted">Pad side ≈ ${fmt(r.pad_side_m)} m · plan coverage ${fmt(r.coverage * 100, 0)}%</span></div>`;
+    return;
+  }
+  const outputs = Object.entries(r.outputs || {}).map(([k, v]) => {
+    let txt = v;
+    if (v && typeof v === "object") txt = Object.entries(v).map(([a, b]) => `<b>${esc(a)}</b>: ${esc(b && typeof b === "object" ? (b.label ?? JSON.stringify(b)) : (typeof b === "number" ? fmt(b, b % 1 ? 2 : 0) : b))}`).join("<br>");
+    else if (typeof v === "number") txt = fmt(v, v % 1 ? 2 : 0);
+    return `<div style="margin-bottom:6px"><span class="muted small">${esc(k.replace(/_/g, " "))}</span><br>${typeof txt === "string" && txt.includes("<b>") ? txt : esc(txt)}</div>`;
+  }).join("");
+  host.innerHTML = `
+    <div class="res-head"><h2>${esc(r.title)}</h2><span class="pill ${r.ok ? "ok" : "bad"}" style="font-size:13px">${r.status} · ${r.util.toFixed(2)}</span>
+      <span class="pill info">${r.code === "BS" ? "British Standards" : "Eurocode + UK NA"}</span></div>
+    <div class="two">
+      <div>
+        <div class="card"><h4>Code checks</h4>
+        ${r.checks.map((c) => `<div style="display:grid;grid-template-columns:1fr 110px 120px 48px;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid #f0f2f6">
+          <div><div>${esc(c.name)}</div><div class="small muted">${esc(c.clause)}${c.note ? " · " + esc(c.note) : ""}</div></div>
+          <div class="small" style="text-align:right">${fmt(c.demand)} / ${fmt(c.capacity)} ${esc(c.unit)}</div>
+          <div class="ubar"><i style="width:${Math.min(c.util, 1) * 100}%;background:${utilColor(c.util)}"></i></div>
+          <b style="text-align:right;color:${utilColor(c.util)}">${c.util.toFixed(2)}</b></div>`).join("")}
+        </div>
+        ${(r.warnings || []).map((w) => `<div class="card" style="border-color:#f3c3c3;background:#fff7f7;color:#8a1c1c">⚠ ${esc(w)}</div>`).join("")}
+      </div>
+      <div>
+        ${sketch(r) ? `<div class="card"><h4>Section</h4><div class="sketch">${sketch(r)}</div></div>` : ""}
+        ${outputs ? `<div class="card"><h4>Result / detailing</h4>${outputs}</div>` : ""}
+      </div>
+    </div>
+    <div class="card"><h4>Calculation</h4><div class="steps">${r.steps.map(esc).join("\n")}</div></div>`;
+}
+
+// ------------------------------------------------------------------ sketches
+function sketch(r) {
+  const inp = r.inputs || {};
+  if (r.element === "steel-member" || r.element === "purlin" || r.element === "base-plate") return steelSketch(inp.section || (r.outputs || {}).section);
+  if (r.element === "rc-beam") { const d = r.outputs.detail || {}; return rcSketch(inp.b, inp.h, inp.cover || 30, d.bottom, d.top, d.links); }
+  if (r.element === "rc-column") { const d = r.outputs.detail || {}; return d.main ? colSketch(inp.b, inp.h, d.main, d.links) : ""; }
+  if (r.element === "pad-footing") { const d = r.outputs.detail || {}; return padSketch(d); }
+  return "";
+}
+function steelSketch(name) {
+  if (!name) return "";
+  const m = name.match(/(\d+)x(\d+)/); if (!m) return "";
+  const isHollow = /SHS|CHS/.test(name), isAngle = /^L /.test(name);
+  const W = 220, H = 220;
+  if (isHollow) return `<svg width="${W}" height="${H}"><rect x="50" y="50" width="120" height="120" rx="${/CHS/.test(name) ? 60 : 10}" fill="#dfe6f2" stroke="#1b3a6b" stroke-width="2"/><rect x="62" y="62" width="96" height="96" rx="${/CHS/.test(name) ? 48 : 6}" fill="#fafbfe" stroke="#1b3a6b"/><text x="110" y="200" text-anchor="middle" font-size="12">${esc(name)}</text></svg>`;
+  if (isAngle) return `<svg width="${W}" height="${H}"><path d="M60 40 v130 h110 v-16 h-94 v-114 z" fill="#dfe6f2" stroke="#1b3a6b" stroke-width="2"/><text x="110" y="205" text-anchor="middle" font-size="12">${esc(name)}</text></svg>`;
+  const h = +m[1], b = +m[2], s = 150 / Math.max(h, b), hh = h * s, bb = b * s, tf = Math.max(6, hh * 0.06), tw = Math.max(4, bb * 0.05);
+  const x0 = (W - bb) / 2, y0 = (H - hh) / 2 - 8;
+  return `<svg width="${W}" height="${H}"><path d="M${x0} ${y0} h${bb} v${tf} h${-(bb - tw) / 2} v${hh - 2 * tf} h${(bb - tw) / 2} v${tf} h${-bb} v${-tf} h${(bb - tw) / 2} v${-(hh - 2 * tf)} h${-(bb - tw) / 2} z" fill="#dfe6f2" stroke="#1b3a6b" stroke-width="2"/>
+    <text x="${W / 2}" y="${H - 6}" text-anchor="middle" font-size="12">${esc(name)}</text></svg>`;
+}
+function barsFrom(label) { const m = String(label || "").match(/(\d+)\s*[YHT]?(\d+)/); return m ? { n: +m[1], d: +m[2] } : null; }
+function rcSketch(b, h, cover, bottom, top, links) {
+  const s = 180 / Math.max(b, h), W = b * s, H = h * s, x0 = 20, y0 = 14, c = cover * s;
+  const bot = barsFrom(bottom), tp = barsFrom(top);
+  const row = (bars, y) => bars ? Array.from({ length: bars.n }, (_, i) => { const x = x0 + c + 6 + (bars.n > 1 ? i * (W - 2 * c - 12) / (bars.n - 1) : (W - 2 * c - 12) / 2); return `<circle cx="${x}" cy="${y}" r="${Math.max(3, bars.d * s / 2)}" fill="#c62828"/>`; }).join("") : "";
+  return `<svg width="${W + 150}" height="${H + 30}"><rect x="${x0}" y="${y0}" width="${W}" height="${H}" fill="#e9edf3" stroke="#1b2433" stroke-width="2"/>
+    <rect x="${x0 + c}" y="${y0 + c}" width="${W - 2 * c}" height="${H - 2 * c}" rx="5" fill="none" stroke="#c62828" stroke-width="1.6"/>
+    ${row(tp, y0 + c + 6)}${row(bot, y0 + H - c - 6)}
+    <text x="${x0 + W + 10}" y="${y0 + 16}" font-size="12">${esc(top || "")}</text><text x="${x0 + W + 10}" y="${y0 + H - 4}" font-size="12">${esc(bottom || "")}</text>
+    <text x="${x0 + W + 10}" y="${y0 + H / 2}" font-size="12">${esc(links || "")}</text>
+    <text x="${x0 + W / 2}" y="${y0 + H + 16}" font-size="11" text-anchor="middle">${b} × ${h}</text></svg>`;
+}
+function colSketch(b, h, main, links) {
+  const s = 170 / Math.max(b, h), W = b * s, H = h * s, x0 = 20, y0 = 12, c = 40 * s, bars = barsFrom(main);
+  let pts = [];
+  if (bars) {
+    const n = bars.n, per = n <= 4 ? 2 : Math.floor((n - 4) / 4) + 2, rem = n - 2 * per;
+    for (let i = 0; i < per; i++) { const x = x0 + c + i * (W - 2 * c) / (per - 1); pts.push([x, y0 + c], [x, y0 + H - c]); }
+    for (let i = 1; i <= rem / 2; i++) { const y = y0 + c + i * (H - 2 * c) / (rem / 2 + 1); pts.push([x0 + c, y], [x0 + W - c, y]); }
+  }
+  return `<svg width="${W + 130}" height="${H + 30}"><rect x="${x0}" y="${y0}" width="${W}" height="${H}" fill="#e9edf3" stroke="#1b2433" stroke-width="2"/>
+    <rect x="${x0 + c - 6}" y="${y0 + c - 6}" width="${W - 2 * c + 12}" height="${H - 2 * c + 12}" rx="5" fill="none" stroke="#c62828" stroke-width="1.6"/>
+    ${pts.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${Math.max(3.5, bars.d * s / 2)}" fill="#c62828"/>`).join("")}
+    <text x="${x0 + W + 10}" y="${y0 + 18}" font-size="12">${esc(main)}</text><text x="${x0 + W + 10}" y="${y0 + 36}" font-size="12">${esc(links)}</text>
+    <text x="${x0 + W / 2}" y="${y0 + H + 16}" font-size="11" text-anchor="middle">${b} × ${h}</text></svg>`;
+}
+function padSketch(d) {
+  if (!d.B) return "";
+  const s = 220 / d.D, W = d.B * s, H = d.h * s * 1.5;
+  return `<svg width="${W + 40}" height="${H + 90}"><rect x="20" y="40" width="${W}" height="${H}" fill="#e9edf3" stroke="#1b2433" stroke-width="2"/>
+    <rect x="${20 + W / 2 - 15}" y="0" width="30" height="40" fill="#cfd8e6" stroke="#1b2433"/>
+    <line x1="30" x2="${10 + W}" y1="${40 + H - 8}" y2="${40 + H - 8}" stroke="#c62828" stroke-width="3" stroke-dasharray="2 5"/>
+    <text x="${20 + W / 2}" y="${60 + H}" font-size="12" text-anchor="middle">${d.B} × ${d.D} × ${d.h} mm</text>
+    <text x="${20 + W / 2}" y="${78 + H}" font-size="12" text-anchor="middle" fill="#c62828">${esc(d.bars)}</text></svg>`;
+}
+
+function renderPkg() {
+  $("#ds-pkg-count").textContent = S.pkg.length;
+  $("#ds-pkg").innerHTML = S.pkg.map((r, i) => `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid #eef1f6"><span>${i + 1}. ${esc(r.title)}</span><span class="pill ${r.ok ? "ok" : "bad"}">${r.util.toFixed(2)}</span></div>`).join("") || '<span class="muted">Empty – add checked elements</span>';
+}
+
+async function pdf() {
+  const results = S.pkg.length ? S.pkg : S.last ? [S.last] : [];
+  if (!results.length) { toast("Nothing to print yet."); return; }
+  try { showPdf(await apiBlob("/api/design-report", { results, info: reportInfo() }), "Structural calculations", "calculations.pdf"); } catch (e) { toast(e.message, true); }
+}
