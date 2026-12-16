@@ -155,3 +155,5 @@ details.bill[open] summary { border-bottom: 1px solid var(--line); }
   .beme-grid { grid-template-columns: 280px 1fr 340px; }
 }
 #det-bbs-table select { min-width: 48px; } #det-bbs-table { min-width: 520px; }
+
+.tgroup button:disabled { opacity: .4; cursor: not-allowed; background: transparent; }

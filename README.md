@@ -9,6 +9,14 @@ Structural detailing, analysis, member design and BEME in one web app – Britis
 | **Member design** | Steel UB/UC/PFC/SHS/CHS/angles (BS 5950-1 / EN 1993-1-1 incl. LTB & interaction), purlins (cold-formed Z/C and BS empirical), truss members, bolted connections, fin plates, fillet welds, base plates, roofing sheets; RC beams, slabs, columns (biaxial, slender), pad & strip footings, foundation-type advisor (BS 8110 / EN 1992); timber joists & posts (BS 5268 / EN 1995); composite & non-composite floor beams (BS 5950-3.1 / EN 1994). Section sketches, step-by-step calcs, **calculation sheet PDF**. |
 | **BEME** | Upload the architectural floor plan DXF: walls (ext/int + thickness), doors, windows, rooms and columns are measured automatically (or enter dimensions). Produces bills (Preliminaries, Substructure, Frame, Upper floors, Roof, Blockwork, Doors & windows, Finishes, Services), general summary with contingency & VAT, and a **schedule of materials** (cement bags, sand/granite & trips, blocks, rebar tonnage & lengths, sheets, timber, paint…). Rate build-up from an editable price list. PDF + Excel with live formulas. |
 
+## File formats
+* **DXF** – read directly.
+* **DWG** – converted to DXF *in the user's browser* with LibreDWG compiled to WebAssembly (`app/static/vendor/libredwg`, GPL-3.0). Works for most AutoCAD versions; if a file fails, save it as DXF or an older DWG version.
+* **PDF** – vector PDFs (plotted from CAD) are rebuilt as true-size line work using the drawing scale, read automatically from "1:50"-style text or entered by the user; choose the page for multi-page sets. Scanned PDFs (images) can't be measured. PDFs carry no blocks, so door/window counts in BEME are entered in the Take-off panel.
+
+## Editing
+Analysis canvas: **Undo / Redo / Delete** buttons, `Ctrl+Z`, `Ctrl+Y` (or `Ctrl+Shift+Z`), `Delete`/`Backspace` removes the selected node or member, `Esc` clears the selection. BBS rows have a ✕ delete button.
+
 ## Run
 
 ```bash
@@ -42,6 +50,9 @@ detailr/            core library (usable without the web app)
   reports/          calc sheets, analysis report, BEME PDF, Excel
 app/                FastAPI server + static web UI
 ```
+
+## Licences
+Detailr bundles LibreDWG-web (GPL-3.0) for DWG conversion, three.js (MIT), Liberation Sans (SIL OFL) and uses pdfminer.six (MIT). Because the GPL-3.0 component is distributed with the web app, publishing Detailr's source under a GPL-3.0-compatible licence is the safe choice.
 
 ## Important
 * Default BEME prices are indicative for Nigeria (Dec 2026). Cement, 12 mm rebar and 0.55 mm long-span sheets follow published market guides; **all other prices are placeholders – enter your own quotations**.

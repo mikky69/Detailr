@@ -1,4 +1,4 @@
-import { $, $$, state, api, apiBlob, packFile, toast, showPdf, download, PanZoom, drawPrims, busy, esc, fmt, naira, buildForm, readForm, debounce, openModal, reportInfo } from "./common.js";
+import { $, $$, state, api, apiBlob, prepareFile, pdfOptions, toast, showPdf, download, PanZoom, drawPrims, busy, esc, fmt, naira, buildForm, readForm, debounce, openModal, reportInfo } from "./common.js";
 
 const CLASSES = ["", "wall_ext", "wall_int", "door", "window", "room", "column"];
 const CLASS_COL = { wall_ext: "#13284b", wall_int: "#5b6b8c", door: "#2e7d32", window: "#1565c0", room: "#b07acc", column: "#c62828" };
@@ -60,8 +60,8 @@ function renderPrices() {
 
 async function loadFile(f) {
   if (!f) return;
-  if (!/\.dxf$/i.test(f.name)) { toast("Please choose a .dxf floor plan.", true); return; }
-  try { S.src = { file_gz: await packFile(f) }; S.fileId = 1; S.layerMap = {}; measure(); } catch (e) { toast(e.message, true); }
+  busy("#bm-busy", true);
+  try { S.src = await prepareFile(f); S.fileId = 1; S.layerMap = {}; await measure(); } catch (e) { toast(e.message, true); } finally { busy("#bm-busy", false); }
 }
 
 async function measure() {
@@ -70,6 +70,8 @@ async function measure() {
   try {
     const r = await api("/api/beme/takeoff", { ...S.src, layer_map: S.layerMap });
     S.q = r.quantities; S.prims = r.prims;
+    pdfOptions($("#bm-pdfopts"), S.src, S.q.source, measure);
+    if (S.q.source && S.q.source.source === "pdf" && !Object.keys(S.q.openings || {}).length) toast("PDF has no door/window blocks – enter the counts in the Take-off panel.");
     renderQ(); renderLayers(); fitView(); build();
   } catch (e) { toast(e.message, true); } finally { busy("#bm-busy", false); }
 }
@@ -122,7 +124,20 @@ function renderQ() {
     <div class="kpi"><div class="v">${fmt(q.internal_wall_centreline_m, 1)} m</div><div class="l">Internal walls (${q.internal_wall_thickness_mm} mm)</div></div>
     <div class="kpi"><div class="v">${op.filter((o) => o.type === "door").reduce((a, o) => a + o.count, 0)} / ${op.filter((o) => o.type === "window").reduce((a, o) => a + o.count, 0)}</div><div class="l">Doors / windows</div></div></div>
     ${(q.rooms || []).length ? `<div class="small">${q.rooms.map((r) => `${esc(r.name)}: <b>${fmt(r.area, 1)} m²</b>`).join(" · ")}</div>` : ""}
+    <div class="two" style="margin-top:6px">
+      <div class="field" style="grid-template-columns:1fr 70px"><label>Doors</label><input type="number" id="bmq-doors" value="${op.filter((o) => o.type === "door").reduce((a, o) => a + o.count, 0)}"></div>
+      <div class="field" style="grid-template-columns:1fr 70px"><label>Windows</label><input type="number" id="bmq-wins" value="${op.filter((o) => o.type === "window").reduce((a, o) => a + o.count, 0)}"></div></div>
     <div class="small muted" style="margin-top:4px">Columns detected: ${q.columns?.count ?? 0} ${q.columns?.sizes?.length ? "(" + q.columns.sizes.join(", ") + ")" : ""}</div>`;
+  const setOpen = () => {
+    const nd = Number($("#bmq-doors").value) || 0, nw = Number($("#bmq-wins").value) || 0;
+    const old = Object.values(S.q.openings || {});
+    const dw = (old.find((o) => o.type === "door") || { width: 900 }).width, ww = (old.find((o) => o.type === "window") || { width: 1200 }).width;
+    S.q.openings = {};
+    if (nd) S.q.openings[`door-${dw}`] = { type: "door", width: dw, count: nd, external: Math.min(1, nd) };
+    if (nw) S.q.openings[`window-${ww}`] = { type: "window", width: ww, count: nw, external: nw };
+    build();
+  };
+  $("#bmq-doors").addEventListener("change", setOpen); $("#bmq-wins").addEventListener("change", setOpen);
   $("#bm-statusbar").textContent = S.fileId ? `Measured ${S.prims.length} entities · edit layer classes on the right if anything is mis-classified` : "Manual quantities";
 }
 

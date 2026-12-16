@@ -1,4 +1,4 @@
-import { $, $$, state, api, apiBlob, packFile, toast, showPdf, download, PanZoom, busy, esc, fmt, utilColor, onCodeChange, buildForm } from "./common.js";
+import { $, $$, state, api, apiBlob, prepareFile, pdfOptions, toast, showPdf, download, PanZoom, busy, esc, fmt, utilColor, onCodeChange, buildForm } from "./common.js";
 
 // ------------------------------------------------------------------ state
 let M = null;          // model
@@ -7,6 +7,45 @@ let sel = null;        // {type:'node'|'member', id}
 let tool = "select", show = "model", view = "2d", combo = 0, pendingNode = null;
 let pz, three = null;
 const loadTool = { case: "G", dir: "Y", value: -10, kind: "udl" };
+let hist = [], hidx = -1;
+
+// ------------------------------------------------------------------ undo / redo
+function record() {
+  if (!M) return;
+  const snap = JSON.stringify(M);
+  if (hist[hidx] === snap) return;
+  hist = hist.slice(0, hidx + 1); hist.push(snap);
+  if (hist.length > 200) hist.shift();
+  hidx = hist.length - 1; histButtons();
+}
+function restore(i) {
+  hidx = i; M = JSON.parse(hist[hidx]);
+  M.member_loads ||= []; M.node_loads ||= []; M.supports ||= []; M.sections ||= [];
+  R = null; D = null; pendingNode = null;
+  if (sel && !(sel.type === "node" ? nodeById(sel.id) : memberById(sel.id))) sel = null;
+  $("#an-combo").innerHTML = ""; $("#an-legend").style.display = "none";
+  $("#an-name").value = M.name || "";
+  renderTable(); renderSelection(); renderResults(); refresh(); histButtons();
+}
+function undo() { if (hidx > 0) { restore(hidx - 1); toast("Undo"); } }
+function redo() { if (hidx < hist.length - 1) { restore(hidx + 1); toast("Redo"); } }
+function histButtons() {
+  const u = $("#an-undo"), r = $("#an-redo"), d = $("#an-delsel");
+  if (u) u.disabled = hidx <= 0; if (r) r.disabled = hidx >= hist.length - 1; if (d) d.disabled = !sel;
+}
+function deleteItem(p) {
+  if (!M || !p) return;
+  if (p.type === "member") { M.members = M.members.filter((m) => String(m.id) !== String(p.id)); M.member_loads = M.member_loads.filter((l) => String(l.member) !== String(p.id)); }
+  else {
+    const gone = new Set(M.members.filter((m) => String(m.i) === String(p.id) || String(m.j) === String(p.id)).map((m) => String(m.id)));
+    M.members = M.members.filter((m) => !gone.has(String(m.id))); M.member_loads = M.member_loads.filter((l) => !gone.has(String(l.member)));
+    M.nodes = M.nodes.filter((n) => String(n.id) !== String(p.id)); M.supports = M.supports.filter((s) => String(s.node) !== String(p.id));
+    M.node_loads = M.node_loads.filter((l) => String(l.node) !== String(p.id));
+  }
+  if (sel && sel.type === p.type && String(sel.id) === String(p.id)) sel = null;
+  invalidate(); renderSelection();
+  toast(`Deleted ${p.type} ${p.id} – Ctrl+Z to undo`);
+}
 
 const TPARAMS = {
   portal: [{ k: "span", label: "Span", def: 20, unit: "m" }, { k: "eaves", label: "Eaves height", def: 6, unit: "m" }, { k: "apex", label: "Apex rise", def: 1.5, unit: "m" }],
@@ -54,6 +93,18 @@ export function init() {
   $("#an-grade").addEventListener("change", (e) => { if (M) { M.grade = e.target.value; invalidate(); } });
   $$("#an-tabletabs button").forEach((b) => b.addEventListener("click", () => { $$("#an-tabletabs button").forEach((x) => x.classList.toggle("on", x === b)); renderTable(); }));
   $("#an-add-row").addEventListener("click", addRow);
+  $("#an-undo").addEventListener("click", undo);
+  $("#an-redo").addEventListener("click", redo);
+  $("#an-delsel").addEventListener("click", () => deleteItem(sel));
+  document.addEventListener("keydown", (e) => {
+    if (!$("#view-analysis").classList.contains("active")) return;
+    if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || "")) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+    else if (mod && (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))) { e.preventDefault(); redo(); }
+    else if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteItem(sel); }
+    else if (e.key === "Escape") { pendingNode = null; sel = null; renderSelection(); histButtons(); refresh(); }
+  });
   pz.onClick = onClick2d;
   pz.onDown = onDown2d;
   pz.onMove = ([x, y]) => {
@@ -82,13 +133,20 @@ async function makeTemplate() {
   try { setModel(await api("/api/analysis/template", { template: t, code: state.code, ...p })); } catch (e) { toast(e.message, true); }
 }
 
+let lastSrc = null;
+async function reimport() {
+  const m = await api("/api/analysis/import-dxf", { ...lastSrc, code: state.code, support: $("#an-support").value });
+  pdfOptions($("#an-pdfopts"), lastSrc, m.source, () => { busy("#an-busy", true); reimport().catch((e) => toast(e.message, true)).finally(() => busy("#an-busy", false)); });
+  setModel(m);
+  toast(`Imported ${m.members.length} members. Add loads, then run.`);
+}
+
 async function importDxf(f) {
   if (!f) return;
   busy("#an-busy", true);
   try {
-    const m = await api("/api/analysis/import-dxf", { file_gz: await packFile(f), code: state.code, support: $("#an-support").value });
-    setModel(m);
-    toast(`Imported ${m.members.length} members from ${f.name}. Add loads, then run.`);
+    lastSrc = await prepareFile(f);
+    await reimport();
   } catch (e) { toast(e.message, true); } finally { busy("#an-busy", false); }
 }
 
@@ -96,13 +154,16 @@ function setModel(m) {
   M = m; R = null; D = null; sel = null; pendingNode = null;
   if (M) {
     M.code = state.code; M.member_loads ||= []; M.node_loads ||= []; M.supports ||= []; M.sections ||= [];
+    hist = [JSON.stringify(M)]; hidx = 0;
     $("#an-name").value = M.name || ""; $("#an-sw").checked = M.self_weight !== false;
     if (M.dim === 3 && view === "2d") setView("3d", true); else if (M.dim === 2 && view === "3d") setView("2d", true);
   }
+  if (!M) { hist = []; hidx = -1; }
   $("#an-combo").innerHTML = ""; $("#an-legend").style.display = "none";
   renderTable(); renderSelection(); renderResults(); fit();
 }
 function invalidate() {
+  record();
   if (R) { R = null; D = null; $("#an-combo").innerHTML = ""; renderResults(); }
   renderTable(); refresh();
 }
@@ -165,7 +226,7 @@ function onDown2d([wx, wy], e, down) {
     const n = nodeById(p.id);
     sel = p; renderSelection();
     down.drag = ([x, y]) => { const s = snap(x, y); n.x = +s[0].toFixed(4); n.y = +s[1].toFixed(4); if (R) { R = null; D = null; renderResults(); } pz.redraw(); };
-    down.dragEnd = () => { renderTable(); renderSelection(); };
+    down.dragEnd = () => { record(); renderTable(); renderSelection(); };
   }
 }
 
@@ -173,7 +234,7 @@ function onClick2d([wx, wy], e) {
   if (!M) { toast("Generate a template or start a blank model first."); return; }
   const p = pick(wx, wy);
   const [sx, sy] = snap(wx, wy);
-  if (tool === "select") { sel = p; renderSelection(); refresh(); return; }
+  if (tool === "select") { sel = p; pendingNode = null; renderSelection(); histButtons(); refresh(); return; }
   if (tool === "node") {
     if (M.dim === 3) { toast("In 3D add nodes in the Nodes table (left)."); return; }
     if (p && p.type === "node") return;
@@ -209,16 +270,7 @@ function onClick2d([wx, wy], e) {
     else M.node_loads.push({ node: p.id, case: loadTool.case, F: [...dirv, 0, 0, 0] });
     invalidate(); toast(`Added ${loadTool.case} ${p.type === "member" ? "UDL " + loadTool.value + " kN/m" : "point load " + loadTool.value + " kN"} on ${p.type} ${p.id}`); return;
   }
-  if (tool === "delete") {
-    if (p.type === "member") { M.members = M.members.filter((m) => String(m.id) !== String(p.id)); M.member_loads = M.member_loads.filter((l) => String(l.member) !== String(p.id)); }
-    else {
-      const gone = new Set(M.members.filter((m) => String(m.i) === String(p.id) || String(m.j) === String(p.id)).map((m) => String(m.id)));
-      M.members = M.members.filter((m) => !gone.has(String(m.id))); M.member_loads = M.member_loads.filter((l) => !gone.has(String(l.member)));
-      M.nodes = M.nodes.filter((n) => String(n.id) !== String(p.id)); M.supports = M.supports.filter((s) => String(s.node) !== String(p.id));
-      M.node_loads = M.node_loads.filter((l) => String(l.node) !== String(p.id));
-    }
-    sel = null; invalidate(); renderSelection();
-  }
+  if (tool === "delete") deleteItem(p);
 }
 
 // ------------------------------------------------------------------ 2D drawing
@@ -429,6 +481,7 @@ function addRow() {
 
 // ------------------------------------------------------------------ selection panel
 function renderSelection() {
+  histButtons();
   const host = $("#an-props");
   if (tool === "load") {
     host.innerHTML = `<div class="card"><h4>⇩ Load tool</h4>
@@ -449,7 +502,9 @@ function renderSelection() {
     host.innerHTML = `<div class="card"><h4>Node ${esc(n.id)}</h4>
       <div class="small">x ${fmt(n.x)} · y ${fmt(n.y)} · z ${fmt(n.z || 0)} m · support: <b>${esc((supportOf(n.id) || {}).fix || "none")}</b></div>
       ${r ? `<div class="small" style="margin-top:6px">Displacement (${esc(R.combos[combo].name)}): dx ${fmt(r.disp[0])} · dy ${fmt(r.disp[1])} · dz ${fmt(r.disp[2])} mm</div>` : ""}
+      <div class="btn-row"><button class="btn small" id="sp-del">🗑 Delete node</button></div>
       ${rx ? `<div class="small">Reaction: Fx ${fmt(rx.R[0], 1)} · Fy ${fmt(rx.R[1], 1)} · Fz ${fmt(rx.R[2], 1)} kN · Mz ${fmt(rx.R[5], 1)} kN·m</div>` : ""}</div>`;
+    $("#sp-del").onclick = () => deleteItem(sel);
     return;
   }
   const m = memberById(sel.id); if (!m) { host.innerHTML = ""; return; }
@@ -460,10 +515,12 @@ function renderSelection() {
     <label class="check"><input type="checkbox" id="sp-truss" ${m.truss ? "checked" : ""}> Pin-ended (truss/bracing)</label>
     <label class="check"><input type="checkbox" id="sp-rs" ${m.release_start ? "checked" : ""}> Moment release at start</label>
     <label class="check"><input type="checkbox" id="sp-re" ${m.release_end ? "checked" : ""}> Moment release at end</label>
+    <div class="btn-row"><button class="btn small" id="sp-del">🗑 Delete member</button></div>
     <div class="small muted">Loads: ${M.member_loads.filter((l) => String(l.member) === String(m.id)).map((l) => `${l.case} ${fmt(Math.hypot(...(l.w || l.P)), 1)}`).join(", ") || "none"}</div></div>
     ${rm ? `<div class="card"><h4>Forces – ${esc(R.combos[combo].name)}</h4>${miniChart(rm, "Mmaj", "#c62828", "M (kN·m)")}${miniChart(rm, "Vy", "#1565c0", "V (kN)")}${miniChart(rm, "N", "#6a1b9a", "N (kN)")}
       <div class="small">δ<sub>max</sub> (relative) ${fmt(rm.max.defl_rel_mm, 1)} mm</div></div>` : ""}
     ${d && d.result ? designCard(d) : ""}`;
+  $("#sp-del").onclick = () => deleteItem(sel);
   $("#sp-sec").onchange = (e) => { m.section = e.target.value; invalidate(); renderSelection(); };
   $("#sp-llt").onchange = (e) => { m.L_LT = e.target.value === "" ? undefined : Number(e.target.value); invalidate(); };
   $("#sp-truss").onchange = (e) => { m.truss = e.target.checked; invalidate(); };

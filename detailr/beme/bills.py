@@ -367,7 +367,7 @@ def build_beme(q: dict, params: dict | None = None, prices: dict | None = None) 
              for n, qv, u, r in schedule]
     return {
         "title": p["title"], "client": p["client"], "location": p["location"],
-        "params": p, "quantities": {k: v for k, v in q.items() if k not in ("prims", "opening_list", "layers")},
+        "params": p, "quantities": {k: v for k, v in q.items() if k not in ("prims", "opening_list", "layers", "source", "outline", "extents")},
         "bills": [x.to_dict() for x in bills],
         "summary": {"bills": [{"no": x.no, "title": x.title, "total": x.total()} for x in bills],
                     "subtotal": round(sub, 2), "contingency": round(cont, 2), "vat": round(vat, 2),

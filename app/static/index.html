@@ -34,10 +34,10 @@
   <section class="view three-col active" id="view-detailing">
     <aside class="side">
       <div class="section-title">1 · Drawing</div>
-      <div class="drop" id="det-drop"><b>Drop a DXF here</b>or click to browse (ProtaStructure, AutoCAD, Revit exports)</div>
-      <input type="file" id="det-file" accept=".dxf" hidden>
+      <div class="drop" id="det-drop"><b>Drop a DWG, DXF or PDF here</b>or click to browse (ProtaStructure, AutoCAD, Revit exports, vector PDFs)</div>
+      <input type="file" id="det-file" accept=".dxf,.dwg,.pdf" hidden>
       <div class="btn-row"><button class="btn small" id="det-sample">Load sample beam detail</button></div>
-      <div id="det-fileinfo" class="small muted"></div>
+      <div id="det-fileinfo" class="small muted"></div><div id="det-pdfopts"></div>
 
       <div class="section-title">2 · Sheet &amp; standard</div>
       <div class="field"><label>Sheet size</label><select id="det-sheet"><option>A0</option><option selected>A1</option><option>A2</option><option>A3</option><option>A4</option></select></div>
@@ -73,7 +73,7 @@
       <div class="section-title">Detailing checks</div>
       <ul class="issues small" id="det-issues-list"><li class="muted" style="color:var(--muted)">Load a drawing to run checks.</li></ul>
       <div class="section-title">Bar bending schedule (BS 8666) <button class="btn small" id="det-bbs-add">+ Row</button></div>
-      <div class="tablewrap" style="max-height:330px"><table class="grid" id="det-bbs-table"><thead><tr><th>Mark</th><th>Ø</th><th>No.</th><th>×Mbr</th><th>Shape</th><th>A</th><th>B</th><th>C</th><th class="num">L</th><th class="num">kg</th></tr></thead><tbody></tbody></table></div>
+      <div class="tablewrap" style="max-height:330px"><table class="grid" id="det-bbs-table"><thead><tr><th>Mark</th><th>Ø</th><th>No.</th><th>×Mbr</th><th>Shape</th><th>A</th><th>B</th><th>C</th><th class="num">L</th><th class="num">kg</th><th></th></tr></thead><tbody></tbody></table></div>
       <div id="det-bbs-sum" class="small" style="margin-top:6px"></div>
       <div class="btn-row"><button class="btn small" id="det-bbs-recalc">↻ Recalculate lengths</button><button class="btn small" id="det-bbs-xlsx">⬇ BBS Excel</button></div>
     </aside>
@@ -93,8 +93,8 @@
       <div id="an-tparams"></div>
       <div class="btn-row"><button class="btn primary" id="an-make">Generate</button><button class="btn" id="an-blank2">Blank 2D</button><button class="btn" id="an-blank3">Blank 3D</button></div>
       <div class="section-title">Import line drawing</div>
-      <div class="drop" id="an-drop"><b>Drop a DXF</b>lines → members (2D elevation or 3D wireframe)</div>
-      <input type="file" id="an-file" accept=".dxf" hidden>
+      <div class="drop" id="an-drop"><b>Drop a DWG, DXF or PDF</b>lines → members (2D elevation or 3D wireframe)</div>
+      <input type="file" id="an-file" accept=".dxf,.dwg,.pdf" hidden><div id="an-pdfopts"></div>
       <div class="field" style="margin-top:6px"><label>Base supports</label><select id="an-support"><option value="fixed">Fixed</option><option value="pinned">Pinned</option></select></div>
       <div class="btn-row"><button class="btn small" id="an-sample">Load sample 3D frame DXF</button></div>
       <div class="section-title">Model tables</div>
@@ -112,6 +112,7 @@
           <button data-tool="load" title="Click member (UDL) or node (point load)">⇩ Load</button>
           <button data-tool="delete" title="Click to delete">✕ Delete</button>
         </div>
+        <div class="tgroup"><button id="an-undo" title="Undo (Ctrl+Z)" disabled>↶ Undo</button><button id="an-redo" title="Redo (Ctrl+Y)" disabled>↷ Redo</button><button id="an-delsel" title="Delete selected (Del)" disabled>🗑 Delete</button></div>
         <div class="tgroup"><select id="an-snap" title="Grid snap"><option value="0.25">Snap 0.25 m</option><option value="0.5" selected>Snap 0.5 m</option><option value="1">Snap 1 m</option><option value="0">No snap</option></select></div>
         <div class="tgroup" id="an-viewmode"><button data-v="2d" class="on">2D</button><button data-v="3d">3D</button></div>
         <div class="tgroup" id="an-show">
@@ -159,9 +160,10 @@
   <section class="view beme-grid" id="view-beme">
     <aside class="side">
       <div class="section-title">1 · Architectural drawing</div>
-      <div class="drop" id="bm-drop"><b>Drop the floor plan DXF</b>walls, doors, windows and rooms are measured automatically</div>
-      <input type="file" id="bm-file" accept=".dxf" hidden>
+      <div class="drop" id="bm-drop"><b>Drop the floor plan (DWG, DXF or PDF)</b>walls, doors, windows and rooms are measured automatically</div>
+      <input type="file" id="bm-file" accept=".dxf,.dwg,.pdf" hidden>
       <div class="btn-row"><button class="btn small" id="bm-sample">Load sample bungalow plan</button><button class="btn small" id="bm-manual-btn">Enter dimensions manually</button></div>
+      <div id="bm-pdfopts"></div>
       <div id="bm-manual" style="display:none" class="card">
         <div class="field"><label>Length</label><div class="inp-unit"><input type="number" id="bmm-length" value="12" step="0.1"><span class="unit">m</span></div></div>
         <div class="field"><label>Width</label><div class="inp-unit"><input type="number" id="bmm-width" value="10" step="0.1"><span class="unit">m</span></div></div>

@@ -50,7 +50,7 @@ export async function apiBlob(path, body) {
   const r = await handle(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
   return r.blob();
 }
-export async function upload(path, file, extra = {}) {
+export async function upload(path, file, extra = {}) { // legacy (local server only)
   const fd = new FormData(); fd.append("file", file);
   Object.entries(extra).forEach(([k, v]) => fd.append(k, v));
   return api(path, fd);
@@ -240,4 +240,44 @@ export async function packFile(file) {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(bin);
+}
+
+// ------------------------------------------------------------ DWG / PDF / DXF intake
+let _dwgModule = null;
+async function dwgToDxf(file) {
+  if (!_dwgModule) {
+    toast("Loading DWG converter (first time only, ~8 MB)…");
+    const { default: createModule } = await import("/static/vendor/libredwg/libredwg-web.js");
+    _dwgModule = await createModule();
+  }
+  const m = _dwgModule;
+  m.FS.writeFile("in.dwg", new Uint8Array(await file.arrayBuffer()));
+  let err;
+  try { err = m.dwg_write_dxf("in.dwg", "out.dxf"); } catch (e) { throw new Error("DWG conversion crashed – try saving the DWG as an older version (AutoCAD 2018 or earlier) or export DXF."); }
+  const ok = m.FS.analyzePath("out.dxf", false).exists;
+  if (!ok || err >= 128) throw new Error(`Could not convert this DWG (LibreDWG error ${err}). Save it as DXF from your CAD program instead.`);
+  const out = m.FS.readFile("out.dxf");
+  try { m.FS.unlink("in.dwg"); m.FS.unlink("out.dxf"); } catch (_) {}
+  return new File([out], file.name.replace(/\.dwg$/i, ".dxf"));
+}
+
+export const ACCEPT_RE = /\.(dxf|dwg|pdf)$/i;
+// Returns the request fragment for a dropped DXF / DWG / PDF: {file_gz, kind, name}
+export async function prepareFile(file) {
+  if (!ACCEPT_RE.test(file.name)) throw new Error("Please choose a DXF, DWG or PDF drawing.");
+  const kind = file.name.split(".").pop().toLowerCase();
+  let f = file;
+  if (kind === "dwg") { f = await dwgToDxf(file); toast(`DWG converted to DXF in your browser (${(f.size / 1048576).toFixed(1)} MB)`); }
+  return { file_gz: await packFile(f), kind, name: file.name };
+}
+
+// Small panel shown for PDF sources: page + drawing scale.
+export function pdfOptions(host, src, meta, onChange) {
+  if (!meta || meta.source !== "pdf") { host.innerHTML = ""; return; }
+  host.innerHTML = `<div class="card" style="margin-top:8px;padding:8px">
+    <div class="small"><b>Vector PDF</b> · page ${meta.page} of ${meta.pages || "?"} · ${meta.paths} lines, ${meta.texts} texts</div>
+    <div class="field" style="margin-top:6px"><label>Page</label><input type="number" min="1" max="${meta.pages || 99}" value="${meta.page}" data-o="pdf_page"></div>
+    <div class="field"><label>Drawing scale 1:</label><input type="number" min="1" value="${meta.scale}" data-o="pdf_scale"></div>
+    <div class="small ${meta.scale_detected ? "" : "muted"}" style="color:${meta.scale_detected ? "var(--ok)" : "var(--warn)"}">${meta.scale_detected ? "Scale 1:" + meta.scale_detected + " read from the drawing" : "No scale found on the sheet – enter it so lengths are true size"}</div></div>`;
+  host.querySelectorAll("[data-o]").forEach((el) => el.addEventListener("change", () => { src[el.dataset.o] = Number(el.value); onChange(); }));
 }

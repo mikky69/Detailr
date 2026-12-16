@@ -1,4 +1,4 @@
-import { $, state, api, apiBlob, packFile, toast, showPdf, download, PanZoom, drawPrims, busy, esc, fmt, onCodeChange, debounce } from "./common.js";
+import { $, state, api, apiBlob, prepareFile, pdfOptions, ACCEPT_RE, toast, showPdf, download, PanZoom, drawPrims, busy, esc, fmt, onCodeChange, debounce } from "./common.js";
 
 const ROLES = ["outline", "rebar", "dim", "text", "hidden", "centre", "hatch", "default"];
 const S = { src: null, fileId: null, name: "", data: null, roles: {}, hidden: new Set(), bbs: [], raw: false };
@@ -31,10 +31,10 @@ export function init() {
 function zoom(f) { pz.s *= f; pz.ox = pz.w / 2 - (pz.w / 2 - pz.ox) * f; pz.oy = pz.h / 2 - (pz.h / 2 - pz.oy) * f; pz.redraw(); }
 
 async function loadFile(f) {
-  if (!/\.dxf$/i.test(f.name)) { toast("Please choose a .dxf file (export DWG to DXF first).", true); return; }
+  if (!ACCEPT_RE.test(f.name)) { toast("Please choose a DWG, DXF or PDF drawing.", true); return; }
   busy("#det-busy", true);
   try {
-    S.src = { file_gz: await packFile(f) }; S.fileId = 1; S.name = f.name; S.roles = {}; S.hidden.clear();
+    S.src = await prepareFile(f); S.fileId = 1; S.name = f.name; S.roles = {}; S.hidden.clear();
     await preview(true);
   } catch (e) { toast(e.message, true); } finally { busy("#det-busy", false); }
 }
@@ -46,9 +46,10 @@ async function preview(refit) {
     const d = await api("/api/dxf/preview", { ...S.src, layer_roles: S.roles, code: state.code,
       fillet: !S.raw && $("#det-fillet").checked, bar_dia: Number($("#det-bardia").value) });
     S.data = d;
+    pdfOptions($("#det-pdfopts"), S.src, d.source, () => preview(true));
     if (refit || !S.bbs.length) S.bbs = d.bbs || [];
     renderLayers(); renderIssues(); renderBBS();
-    $("#det-fileinfo").innerHTML = `<b>${esc(S.name)}</b><br>${d.count} entities · ${Object.keys(d.layers).length} layers · DXF ${esc(d.dxfversion)}` +
+    $("#det-fileinfo").innerHTML = `<b>${esc(S.name)}</b><br>${d.count} entities · ${Object.keys(d.layers).length} layers · ${d.source && d.source.source === "pdf" ? "from PDF" : S.src.kind === "dwg" ? "from DWG" : "DXF " + esc(d.dxfversion)}` +
       (d.filleted ? `<br><span class="pill ok">${d.filleted} bars redrawn to ${state.code === "BS" ? "BS 8666" : "EN 1992 Tab. 8.1N"} radii</span>` : "");
     $("#det-export").disabled = false;
     if (refit) pz.fit(d.extents); else pz.redraw();
@@ -101,7 +102,8 @@ function renderBBS() {
       <td>${num("n_each", 44)}</td><td>${num("n_members", 38)}</td>
       <td><select data-k="shape" title="${esc(state.meta.shape_codes[r.shape] || "")}">${shapes.map((s) => `<option ${s === r.shape ? "selected" : ""}>${s}</option>`).join("")}</select></td>
       <td>${num("A")}</td><td>${num("B", 46)}</td><td>${num("C", 46)}</td>
-      <td class="num">${fmt(r.length, 0)}</td><td class="num">${fmt(r.kg, 1)}</td>`;
+      <td class="num">${fmt(r.length, 0)}</td><td class="num">${fmt(r.kg, 1)}</td><td><button class="btn small" data-del title="Delete row">✕</button></td>`;
+    tr.querySelector("[data-del]").addEventListener("click", () => { S.bbs.splice(i, 1); renderBBS(); });
     tr.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("change", () => {
       const k = el.dataset.k; r[k] = el.type === "number" || k === "dia" ? Number(el.value) : el.value;
       if (["shape", "A", "B", "C", "dia"].includes(k)) r.recalc = true;

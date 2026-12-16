@@ -18,7 +18,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from detailr import standards, dxf_engine, sheet, __version__
+from detailr import standards, dxf_engine, sheet, converters, __version__
 from detailr.titleblock import TitleInfo, SHEETS
 from detailr.sections import steel as steel_lib
 from detailr.analysis import frame, templates, design_link, dxf_import
@@ -48,6 +48,22 @@ def _store(data: bytes, name: str) -> str:
 
 
 def _get(fid: str | None = None, body: dict | None = None) -> bytes:
+    return _load(fid, body)[0]
+
+
+def _load(fid: str | None = None, body: dict | None = None) -> tuple[bytes, dict]:
+    """Like _raw but converts PDF (vector) to DXF; returns (dxf_bytes, meta)."""
+    body = body or {}
+    data = _raw(fid, body)
+    kind = converters.sniff(data)
+    if kind == "pdf":
+        return converters.pdf_to_dxf(data, scale=body.get("pdf_scale") or None, page=body.get("pdf_page") or 1)
+    if kind == "dwg":
+        raise HTTPException(415, "DWG must be converted in the browser first – please reload the page and drop the file again.")
+    return data, {"source": "dxf"}
+
+
+def _raw(fid: str | None = None, body: dict | None = None) -> bytes:
     """Return DXF bytes from (a) gzip+base64 payload sent by the browser (stateless, Vercel-safe),
     (b) a bundled sample, or (c) a file id stored by a long-running local server."""
     body = body or {}
@@ -142,9 +158,10 @@ async def dxf_upload(file: UploadFile = File(...)):
 
 @app.post("/api/dxf/preview")
 def dxf_preview(body: dict = Body(...)):
-    data = _get(body=body)
+    data, meta = _load(body=body)
     roles = body.get("layer_roles") or {}
     s = dxf_engine.read_summary(data, layer_roles=roles)
+    s["source"] = meta
     if body.get("fillet", True):
         n = dxf_engine.apply_bend_radii(s["prims"], standards.code(body.get("code", "BS")), float(body.get("bar_dia", 16)))
         s["filleted"] = n
@@ -193,10 +210,14 @@ def analysis_template(body: dict = Body(...)):
 
 @app.post("/api/analysis/import-dxf")
 def analysis_import(body: dict = Body(...)):
-    data = _get(body=body)
+    data, meta = _load(body=body)
     lay = [x.strip() for x in (body.get("layers") or "").split(",") if x.strip()] or None
-    return dxf_import.model_from_dxf(data, layers=lay, code=standards.code(body.get("code", "BS")),
-                                     support=body.get("support", "fixed"))
+    if lay is None and meta.get("source") == "pdf":
+        lay = None  # all line layers; text is ignored by the importer
+    m = dxf_import.model_from_dxf(data, layers=lay, code=standards.code(body.get("code", "BS")),
+                                  support=body.get("support", "fixed"))
+    m["source"] = meta
+    return m
 
 
 @app.post("/api/analysis/import-sample")
@@ -273,8 +294,9 @@ def _beme_q(q):
 
 @app.post("/api/beme/takeoff")
 def beme_takeoff(body: dict = Body(...)):
-    data = _get(body=body)
+    data, meta = _load(body=body)
     q = bt.takeoff(data, layer_map=body.get("layer_map"), defaults=body.get("defaults"))
+    q["source"] = meta
     openings = q.get("opening_list", [])
     q, prims = _beme_q(q)
     q["opening_list"] = openings

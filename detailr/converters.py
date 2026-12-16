@@ -1,0 +1,193 @@
+"""Turn other drawing formats into DXF so every Detailr module can use them.
+
+* **PDF (vector)** – read with pdfminer.six (MIT). Lines, polylines, rectangles,
+  curves and text are rebuilt in a DXF at true size using the drawing scale
+  (auto-detected from "1:50"-style text, or given). Layers are created from
+  stroke colour + line weight, with role hints in the names
+  (PDF-WALL… heaviest, PDF-REIN… red, PDF-DIM… hairlines).
+  Scanned (raster-only) PDFs are rejected with a clear message.
+* **DWG** – converted in the browser with LibreDWG (WebAssembly), see
+  app/static/js/common.js. ``sniff`` lets the server recognise a DWG that
+  reached it unconverted.
+"""
+from __future__ import annotations
+
+import io
+import math
+import re
+from collections import Counter
+
+PT_MM = 25.4 / 72.0
+COMMON_SCALES = (1, 2, 5, 10, 20, 25, 50, 75, 100, 125, 200, 250, 500, 1000, 1250, 2500)
+
+
+def sniff(data: bytes) -> str:
+    head = data[:16]
+    if head.startswith(b"%PDF"):
+        return "pdf"
+    if re.match(rb"^AC1\d{3}", head) or head.startswith(b"AC2"):
+        return "dwg"
+    return "dxf"
+
+
+def _hex(color) -> str:
+    try:
+        if color is None:
+            return "000000"
+        if isinstance(color, (int, float)):
+            v = int(max(0, min(1, float(color))) * 255)
+            return f"{v:02x}" * 3
+        c = list(color)
+        if len(c) == 1:
+            v = int(max(0, min(1, float(c[0]))) * 255)
+            return f"{v:02x}" * 3
+        if len(c) == 3:
+            return "".join(f"{int(max(0, min(1, float(x))) * 255):02x}" for x in c)
+        if len(c) == 4:  # CMYK
+            C, M, Y, K = (float(x) for x in c)
+            return "".join(f"{int(255 * (1 - min(1, v + K))):02x}" for v in (C, M, Y))
+    except Exception:
+        pass
+    return "000000"
+
+
+def _is_red(h):
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return r > 150 and g < 110 and b < 110
+
+
+def _aci_from_hex(h):
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    if max(r, g, b) < 60:
+        return 7
+    if _is_red(h):
+        return 1
+    if g > 150 and r < 120 and b < 120:
+        return 3
+    if b > 150 and r < 120:
+        return 5
+    if r > 150 and g > 150 and b < 100:
+        return 2
+    if abs(r - g) < 20 and abs(g - b) < 20:
+        return 8
+    return 7
+
+
+def detect_scale(texts: list[str]) -> int | None:
+    hits = Counter()
+    for t in texts:
+        for m in re.finditer(r"(?<!\d)1\s*:\s*(\d{1,5})(?!\d)", t):
+            v = int(m.group(1))
+            if v in COMMON_SCALES and v > 1:
+                hits[v] += 1
+    return hits.most_common(1)[0][0] if hits else None
+
+
+def pdf_info(data: bytes) -> dict:
+    from pdfminer.pdfpage import PDFPage
+    n = sum(1 for _ in PDFPage.get_pages(io.BytesIO(data)))
+    return {"pages": n}
+
+
+def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[bytes, dict]:
+    """Return (dxf_bytes, meta). ``page`` is 1-based."""
+    import ezdxf
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import (LAParams, LTChar, LTCurve, LTFigure, LTImage, LTLine, LTRect,
+                                 LTTextContainer, LTTextLine)
+
+    pages = list(extract_pages(io.BytesIO(data), page_numbers=[max(int(page) - 1, 0)],
+                               laparams=LAParams(line_margin=0.3, char_margin=1.5)))
+    if not pages:
+        raise ValueError(f"The PDF has no page {page}.")
+    lay = pages[0]
+    paths, texts, images = [], [], 0
+
+    def walk(obj):
+        nonlocal images
+        for o in obj:
+            if isinstance(o, LTImage):
+                images += 1
+            elif isinstance(o, LTFigure):
+                walk(o)
+            elif isinstance(o, LTTextContainer):
+                for line in (o if not isinstance(o, LTTextLine) else [o]):
+                    if not isinstance(line, LTTextLine):
+                        continue
+                    s = line.get_text().strip()
+                    if not s:
+                        continue
+                    chars = [c for c in line if isinstance(c, LTChar)]
+                    h = (sum(c.size for c in chars) / len(chars)) if chars else (line.y1 - line.y0)
+                    rot = 0.0
+                    if chars:
+                        a, b = chars[0].matrix[0], chars[0].matrix[1]
+                        rot = math.degrees(math.atan2(b, a))
+                    x, y = (line.x0, line.y0) if abs(rot) < 45 else (line.x1, line.y0)
+                    col = _hex(getattr(chars[0].graphicstate, "ncolor", None)) if chars else "000000"
+                    texts.append((x, y, h * 0.72, rot, s, col))
+            elif isinstance(o, (LTLine, LTRect, LTCurve)):
+                pts = list(getattr(o, "pts", []) or [])
+                if isinstance(o, LTRect) and len(pts) < 4:
+                    pts = [(o.x0, o.y0), (o.x1, o.y0), (o.x1, o.y1), (o.x0, o.y1)]
+                if len(pts) < 2:
+                    continue
+                stroke = bool(getattr(o, "stroke", True))
+                fill = bool(getattr(o, "fill", False))
+                lw = float(getattr(o, "linewidth", 0) or 0)
+                col = _hex(o.stroking_color if stroke else o.non_stroking_color)
+                closed = isinstance(o, LTRect) or (len(pts) > 2 and math.dist(pts[0], pts[-1]) < 0.01)
+                paths.append((pts, lw, col, stroke, fill, closed))
+            elif hasattr(o, "__iter__"):
+                walk(o)
+
+    walk(lay)
+    if not paths and not texts:
+        if images:
+            raise ValueError("This PDF page is a scanned image, not vector line work, so it can't be measured. "
+                             "Export the PDF straight from CAD (Plot to PDF), or use the DWG/DXF.")
+        raise ValueError("No drawing found on this PDF page.")
+    auto = detect_scale([t[4] for t in texts])
+    sc = float(scale) if scale else float(auto or 1)
+    k = PT_MM * sc   # PDF points -> model mm
+    # layer naming by colour + weight with role hints
+    widths = sorted({round(p[1] * PT_MM, 2) for p in paths if p[3]})
+    heavy = widths[-1] if len(widths) > 1 else None
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4
+    msp = doc.modelspace()
+    made = {}
+
+    def layer(name, color):
+        if name not in made:
+            doc.layers.add(name, color=color)
+            made[name] = True
+        return name
+
+    nseg = 0
+    for pts, lw, col, stroke, fill, closed in paths:
+        wmm = round(lw * PT_MM, 2)
+        if not stroke and fill:
+            name = layer(f"PDF-HATCH-{col}", _aci_from_hex(col))
+        elif _is_red(col):
+            name = layer(f"PDF-REIN-{col}-{wmm:.2f}", 1)
+        elif heavy is not None and wmm >= heavy and wmm >= 0.35:
+            name = layer(f"PDF-WALL-{col}-{wmm:.2f}", _aci_from_hex(col))
+        elif wmm <= 0.13:
+            name = layer(f"PDF-THIN-{col}-{wmm:.2f}", _aci_from_hex(col))
+        else:
+            name = layer(f"PDF-LINE-{col}-{wmm:.2f}", _aci_from_hex(col))
+        msp.add_lwpolyline([(x * k, y * k) for x, y in pts], close=closed, dxfattribs={"layer": name})
+        nseg += 1
+    for x, y, h, rot, s, col in texts:
+        msp.add_text(s, dxfattribs={"layer": layer("PDF-TEXT", 7), "height": max(h * k, 0.1),
+                                    "insert": (x * k, y * k), "rotation": rot})
+    buf = io.StringIO()
+    doc.write(buf)
+    meta = {"source": "pdf", "page": int(page), "scale": sc, "scale_detected": auto, "paths": nseg,
+            "texts": len(texts), "page_size_mm": [round(lay.width * PT_MM), round(lay.height * PT_MM)]}
+    try:
+        meta.update(pdf_info(data))
+    except Exception:
+        pass
+    return buf.getvalue().encode("utf-8"), meta

@@ -67,3 +67,22 @@ def test_stateless_payload():
     raw3 = open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "samples", "frame_3d.dxf"), "rb").read()
     m = c.post("/api/analysis/import-dxf", json={"file_gz": base64.b64encode(gzip.compress(raw3)).decode()}).json()
     assert m["dim"] == 3
+
+
+def test_pdf_intake():
+    import base64
+    root = os.path.dirname(os.path.dirname(__file__))
+    pdf = open(os.path.join(root, "samples", "house_plan.pdf"), "rb").read()
+    gz = base64.b64encode(pdf).decode()
+    r = c.post("/api/beme/takeoff", json={"file_gz": gz}); assert r.status_code == 200, r.text
+    q = r.json()["quantities"]
+    assert q["source"]["scale_detected"] == 50 and abs(q["gross_floor_area_m2"] - 120) < 2
+    r = c.post("/api/dxf/preview", json={"file_gz": gz, "pdf_scale": 100}); assert r.json()["source"]["scale"] == 100
+    r = c.post("/api/dxf/export", json={"file_gz": gz}); assert r.content[:4] == b"%PDF"
+    r = c.post("/api/analysis/import-dxf", json={"file_gz": gz}); assert r.status_code == 200
+
+
+def test_dwg_needs_browser():
+    import base64
+    r = c.post("/api/dxf/preview", json={"file_gz": base64.b64encode(b"AC1015\x00\x00binary").decode()})
+    assert r.status_code == 415
