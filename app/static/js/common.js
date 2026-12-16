@@ -156,11 +156,11 @@ const ROLE_STYLE = {
   outline: ["#1b2433", 1.6], rebar: ["#c62828", 2.2], dim: ["#2563eb", 0.8], text: ["#1b2433", 1], hidden: ["#7a869a", 1],
   centre: ["#8a6d3b", 0.8], hatch: ["#9aa6bb", 0.6], default: ["#33405a", 1.0],
 };
-export function drawPrims(ctx, pz, prims, { mono = false, colorBy = null } = {}) {
+export function drawPrims(ctx, pz, prims, { mono = false, colorBy = null, byLayer = false } = {}) {
   ctx.lineJoin = "round"; ctx.lineCap = "round";
   for (const p of prims) {
     const st = ROLE_STYLE[p.role] || ROLE_STYLE.default;
-    const col = colorBy ? colorBy(p) || st[0] : st[0];
+    const col = mono ? "#1b2433" : colorBy ? colorBy(p) || st[0] : (byLayer && p.hex) ? p.hex : st[0];
     ctx.strokeStyle = col; ctx.fillStyle = col;
     ctx.lineWidth = p.role === "rebar" && p.w ? Math.max(st[1], Math.min(p.w * pz.s, 6)) : st[1];
     ctx.setLineDash(p.role === "hidden" ? [6, 4] : p.role === "centre" ? [12, 3, 2, 3] : []);
@@ -180,7 +180,7 @@ export function drawPrims(ctx, pz, prims, { mono = false, colorBy = null } = {})
       ctx.save(); ctx.translate(sx, sy); ctx.rotate(-(p.rot || 0) * Math.PI / 180);
       ctx.font = `${hpx}px "Segoe UI", Arial, sans-serif`;
       ctx.textAlign = p.align === "center" ? "center" : p.align === "right" ? "right" : "left";
-      ctx.fillStyle = colorBy ? col : "#1b2433";
+      ctx.fillStyle = (colorBy || byLayer) ? col : "#1b2433";
       ctx.fillText(p.s, 0, 0); ctx.restore();
     }
   }

@@ -26,7 +26,7 @@ const PARAMS = [
   { k: "overhead_profit_pct", label: "Overheads & profit", type: "num", def: 15, unit: "%" }, { k: "prelim_pct", label: "Preliminaries", type: "num", def: 5, unit: "%" },
   { k: "contingency_pct", label: "Contingency", type: "num", def: 5, unit: "%" }, { k: "vat_pct", label: "VAT", type: "num", def: 7.5, unit: "%" },
 ];
-const S = { src: null, fileId: null, q: null, prims: [], layerMap: {}, prices: {}, beme: null };
+const S = { src: null, fileId: null, q: null, prims: [], layerMap: {}, prices: {}, beme: null, doc: null, overrides: {}, scales: {}, rebar: [], footings: [], columns: [], beams: [], slabs: [] };
 let pz;
 
 export function init() {
@@ -37,7 +37,8 @@ export function init() {
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
   drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); loadFile(e.dataTransfer.files[0]); });
   file.addEventListener("change", () => loadFile(file.files[0]));
-  $("#bm-sample").addEventListener("click", () => { S.src = { file_id: "sample:house_plan.dxf" }; S.fileId = 1; S.layerMap = {}; measure(); });
+  $("#bm-sample").addEventListener("click", () => { S.src = { file_id: "sample:house_plan.dxf" }; S.fileId = 1; resetDoc(); analyseSet(); });
+  $("#bm-sample-set").addEventListener("click", () => { S.src = { file_id: "sample:drawing_set.pdf" }; S.fileId = 1; resetDoc(); analyseSet(); });
   $("#bm-manual-btn").addEventListener("click", () => { const m = $("#bm-manual"); m.style.display = m.style.display === "none" ? "block" : "none"; });
   $("#bmm-go").addEventListener("click", manual);
   $("#bm-remeasure").addEventListener("click", measure);
@@ -61,19 +62,103 @@ function renderPrices() {
 async function loadFile(f) {
   if (!f) return;
   busy("#bm-busy", true);
-  try { S.src = await prepareFile(f); S.fileId = 1; S.layerMap = {}; await measure(); } catch (e) { toast(e.message, true); } finally { busy("#bm-busy", false); }
+  try { S.src = await prepareFile(f); S.fileId = 1; resetDoc(); await analyseSet(); } catch (e) { toast(e.message, true); } finally { busy("#bm-busy", false); }
 }
 
 async function measure() {
   if (!S.fileId) return;
   busy("#bm-busy", true);
   try {
-    const r = await api("/api/beme/takeoff", { ...S.src, layer_map: S.layerMap });
+    const r = await api("/api/beme/takeoff", { ...S.src, layer_map: S.layerMap, pdf_page: S.doc?.plan_page || 1, pdf_scale: S.scales[S.doc?.plan_page] || undefined });
     S.q = r.quantities; S.prims = r.prims;
-    pdfOptions($("#bm-pdfopts"), S.src, S.q.source, measure);
-    if (S.q.source && S.q.source.source === "pdf" && !Object.keys(S.q.openings || {}).length) toast("PDF has no door/window blocks – enter the counts in the Take-off panel.");
+
     renderQ(); renderLayers(); fitView(); build();
   } catch (e) { toast(e.message, true); } finally { busy("#bm-busy", false); }
+}
+
+function resetDoc() { S.layerMap = {}; S.overrides = {}; S.scales = {}; S.doc = null; S.rebar = []; S.footings = []; S.columns = []; S.beams = []; S.slabs = []; }
+
+async function analyseSet() {
+  if (!S.fileId) return;
+  busy("#bm-busy", true);
+  try {
+    const r = await api("/api/beme/document", { ...S.src, overrides: S.overrides, scales: S.scales });
+    S.doc = r;
+    S.rebar = r.rebar.map((x) => ({ include: true, ...x }));
+    S.footings = r.footings.map((x) => ({ include: true, ...x }));
+    S.columns = r.columns.map((x) => ({ include: true, ...x }));
+    S.beams = (r.beams || []).map((x) => ({ include: true, ...x }));
+    S.slabs = (r.slabs || []).map((x) => ({ include: true, ...x }));
+    if (r.quantities) { S.q = r.quantities; S.prims = r.prims; }
+    else if (!S.q) { $("#bm-manual").style.display = "block"; toast("No floor plan found in this set – enter the building dimensions (left)."); }
+    if (r.storeys_detected && r.storeys_detected > 1) { const el = $('#bm-params [data-k="storeys"]'); if (el) el.value = r.storeys_detected; }
+    renderSet(); renderStruct(); if (S.q) { renderQ(); renderLayers(); fitView(); }
+    build();
+    const plan = r.pages.find((p) => p.page === r.plan_page);
+    toast(`Read ${r.page_count} page(s): ${r.pages.filter((p) => !p.include).length} skipped (cover/notes), ` +
+          `${r.rebar.length} bar marks${r.merged.length ? `, ${r.merged.length} duplicates merged` : ""}` + (plan ? ` · plan from page ${plan.page}` : ""));
+  } catch (e) { toast(e.message, true); } finally { busy("#bm-busy", false); }
+}
+
+function renderSet() {
+  const host = $("#bm-set"), d = S.doc;
+  if (!d) { host.innerHTML = ""; return; }
+  const kinds = Object.entries(d.kind_labels);
+  host.innerHTML = `<div class="section-title">Drawing set · ${d.page_count} page(s)</div>
+    <div class="tablewrap" style="max-height:260px"><table class="grid"><thead><tr><th>Use</th><th>Pg</th><th>Sheet</th><th>Type</th><th>1:</th></tr></thead><tbody>
+    ${d.pages.map((p) => `<tr title="${esc(p.title)}"><td><input type="checkbox" data-inc="${p.page}" ${p.include ? "checked" : ""}></td><td>${p.page}${p.page === d.plan_page ? " 📐" : ""}</td>
+      <td class="small">${esc(p.title.length > 26 ? p.title.slice(0, 25) + "…" : p.title)}${p.marks ? ` <span class="pill info">${p.marks} bars</span>` : ""}</td>
+      <td><select data-kind="${p.page}" style="max-width:120px">${kinds.map(([k, l]) => `<option value="${k}" ${k === p.kind ? "selected" : ""}>${l}</option>`).join("")}</select></td>
+      <td><input type="number" data-sc="${p.page}" value="${p.scale || ""}" style="width:52px" title="${p.scale_from === "grid" ? "from grid spacings on the beam sheets" : p.scale_detected ? "measured from the drawing" : "not found – enter it"}"></td></tr>`).join("")}
+    </tbody></table></div><div class="small muted" style="margin:4px 0 8px">📐 = page measured for walls/roof/finishes. Untick pages to leave them out; change a type if it's wrong.</div>`;
+  host.querySelectorAll("[data-inc]").forEach((el) => el.addEventListener("change", () => { (S.overrides[el.dataset.inc] ||= {}).include = el.checked; analyseSet(); }));
+  host.querySelectorAll("[data-kind]").forEach((el) => el.addEventListener("change", () => { (S.overrides[el.dataset.kind] ||= {}).kind = el.value; (S.overrides[el.dataset.kind]).include = true; analyseSet(); }));
+  host.querySelectorAll("[data-sc]").forEach((el) => el.addEventListener("change", () => { S.scales[el.dataset.sc] = Number(el.value); analyseSet(); }));
+}
+
+const EL_OPTS = [["foundation", "Foundation"], ["column", "Column"], ["beam", "Beam/lintel"], ["slab", "Slab"], ["stair", "Stair"], ["detail", "Other"]];
+function renderStruct() {
+  const host = $("#bm-struct"), d = S.doc;
+  if (!d || (!S.rebar.length && !S.footings.length && !S.columns.length && !S.beams.length && !S.slabs.length)) { host.innerHTML = d ? '<span class="muted small">No bar marks or member schedules found in this file.</span>' : "–"; return; }
+  const kg = S.rebar.filter((r) => r.include).reduce((a, r) => a + (r.kg || 0), 0);
+  host.innerHTML = `<div class="kpis"><div class="kpi"><div class="v">${fmt(kg / 1000, 3)} t</div><div class="l">Reinforcement measured</div></div>
+      <div class="kpi"><div class="v">${S.rebar.length}</div><div class="l">Bar marks (${d.merged.length} duplicates merged)</div></div></div>
+    <div class="tablewrap" style="max-height:240px"><table class="grid"><thead><tr><th></th><th>Element</th><th>Mk</th><th>Ø</th><th>Mbrs</th><th>Each</th><th>L mm</th><th class="num">kg</th><th></th></tr></thead><tbody>
+    ${S.rebar.map((r, i) => `<tr title="${esc(r.member)} · page ${r.pages.join(", ")} · from ${r.source}"><td><input type="checkbox" data-ri="${i}" data-k="include" ${r.include ? "checked" : ""}></td>
+      <td><select data-ri="${i}" data-k="element">${EL_OPTS.map(([k, l]) => `<option value="${k}" ${k === r.element ? "selected" : ""}>${l}</option>`).join("")}</select></td>
+      <td>${esc(r.mark)}</td><td>${esc(r.type)}${r.dia}</td>
+      <td><input type="number" data-ri="${i}" data-k="n_members" value="${r.n_members}" style="width:42px"></td>
+      <td><input type="number" data-ri="${i}" data-k="n_each" value="${r.n_each}" style="width:46px"></td>
+      <td><input type="number" data-ri="${i}" data-k="length" value="${r.length || ""}" style="width:58px;${r.length ? "" : "border-color:var(--bad)"}"></td>
+      <td class="num">${fmt(r.kg, 1)}</td><td><button class="btn small" data-rdel="${i}">✕</button></td></tr>`).join("")}</tbody></table></div>
+    ${S.footings.length || S.columns.length ? `<div class="section-title">Bases & columns from drawings</div><table class="grid"><thead><tr><th></th><th>Tag</th><th>Size (mm)</th><th>Depth/ht</th><th>No.</th></tr></thead><tbody>
+      ${[...S.footings.map((f, i) => ["f", i, f]), ...S.columns.map((c, i) => ["c", i, c])].map(([t, i, m]) => `<tr><td><input type="checkbox" data-m="${t}${i}" data-k="include" ${m.include ? "checked" : ""}></td><td>${esc(m.tag)}</td>
+        <td>${m.a}×${m.b}</td><td><input type="number" data-m="${t}${i}" data-k="${t === "f" ? "c" : "h"}" value="${t === "f" ? m.c : (m.h || "")}" style="width:58px" placeholder="auto"></td>
+        <td><input type="number" data-m="${t}${i}" data-k="n" value="${m.n}" style="width:46px;${m.count_found ? "" : "border-color:var(--warn)"}"></td></tr>`).join("")}</tbody></table>` : ""}
+    ${S.beams.length || S.slabs.length ? `<div class="section-title">Beams & slabs from drawings</div><table class="grid"><thead><tr><th></th><th>Item</th><th>Run / area</th><th>b×h / d</th></tr></thead><tbody>
+      ${S.beams.map((m, i) => `<tr><td><input type="checkbox" data-bs="b${i}" data-k="include" ${m.include ? "checked" : ""}></td><td class="small">${esc(m.tag)} (p${m.page})</td>
+        <td><input type="number" data-bs="b${i}" data-k="length_m" value="${m.length_m}" style="width:56px"> m</td>
+        <td><input type="number" data-bs="b${i}" data-k="b" value="${m.b}" style="width:44px">×<input type="number" data-bs="b${i}" data-k="h" value="${m.h}" style="width:48px"></td></tr>`).join("")}
+      ${S.slabs.map((m, i) => `<tr><td><input type="checkbox" data-bs="s${i}" data-k="include" ${m.include ? "checked" : ""}></td><td class="small">${esc(m.tag)} · ${m.panels} panels</td>
+        <td><input type="number" data-bs="s${i}" data-k="area" value="${m.area}" style="width:56px"> m²</td>
+        <td><input type="number" data-bs="s${i}" data-k="d" value="${m.d}" style="width:48px"> mm</td></tr>`).join("")}</tbody></table>` : ""}
+    ${d.warnings.length ? `<details style="margin-top:6px"><summary class="small" style="color:var(--warn);cursor:pointer">⚠ ${d.warnings.length} item(s) to check</summary><ul class="small">${d.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></details>` : ""}
+    ${d.merged.length ? `<details><summary class="small muted" style="cursor:pointer">↺ ${d.merged.length} duplicate(s) merged</summary><ul class="small muted">${d.merged.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></details>` : ""}`;
+  const recompute = (r) => { r.total = r.n_members * r.n_each; r.kg = +(r.total * (r.length || 0) / 1000 * r.dia * r.dia / 162.2).toFixed(2); };
+  host.querySelectorAll("[data-ri]").forEach((el) => el.addEventListener("change", () => {
+    const r = S.rebar[+el.dataset.ri], k = el.dataset.k;
+    r[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+    recompute(r); renderStruct(); build();
+  }));
+  host.querySelectorAll("[data-rdel]").forEach((el) => el.addEventListener("click", () => { S.rebar.splice(+el.dataset.rdel, 1); renderStruct(); build(); }));
+  host.querySelectorAll("[data-bs]").forEach((el) => el.addEventListener("change", () => {
+    const t = el.dataset.bs[0], i = +el.dataset.bs.slice(1), m = (t === "b" ? S.beams : S.slabs)[i];
+    m[el.dataset.k] = el.type === "checkbox" ? el.checked : Number(el.value); build();
+  }));
+  host.querySelectorAll("[data-m]").forEach((el) => el.addEventListener("change", () => {
+    const t = el.dataset.m[0], i = +el.dataset.m.slice(1), m = (t === "f" ? S.footings : S.columns)[i];
+    m[el.dataset.k] = el.type === "checkbox" ? el.checked : Number(el.value); m.count_found = true; build();
+  }));
 }
 
 async function manual() {
@@ -149,7 +234,7 @@ function renderLayers() {
 }
 
 function body() {
-  return { quantities: stripQ(S.q), params: readForm($("#bm-params"), PARAMS), prices: S.prices, info: { ...reportInfo(), project: readForm($("#bm-params"), PARAMS).title } };
+  return { quantities: { ...stripQ(S.q), structural: { rebar: S.rebar, footings: S.footings, columns: S.columns, beams: S.beams, slabs: S.slabs } }, params: readForm($("#bm-params"), PARAMS), prices: S.prices, info: { ...reportInfo(), project: readForm($("#bm-params"), PARAMS).title } };
 }
 function stripQ(q) { const o = { ...q }; delete o.opening_list; delete o.prims; return o; }
 
@@ -172,6 +257,7 @@ function renderSummary() {
     <div class="total-line"><span>Contingency ${s.contingency_pct}%</span><span>${naira(s.contingency)}</span></div>
     <div class="total-line"><span>VAT ${s.vat_pct}%</span><span>${naira(s.vat)}</span></div>
     <div class="total-line grand"><span>TOTAL</span><span>${naira(s.total)}</span></div>
+    ${S.beme.structural_used && S.beme.structural_used.rebar_rows ? `<div class="small" style="color:var(--ok);margin-top:4px">✓ ${fmt(S.beme.structural_used.rebar_kg_measured, 0)} kg of reinforcement priced from the drawings (other elements estimated by kg/m³)</div>` : `<div class="small muted" style="margin-top:4px">Reinforcement estimated by kg/m³ – load structural drawings to measure it.</div>`}
     <div class="section-title">Key materials</div>
     <table class="grid">${mats.map((m) => `<tr><td>${esc(m.material)}</td><td class="num"><b>${Number(m.qty).toLocaleString()}</b> ${esc(m.unit)}</td></tr>`).join("")}</table>`;
 }

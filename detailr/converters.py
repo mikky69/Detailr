@@ -4,7 +4,7 @@
   curves and text are rebuilt in a DXF at true size using the drawing scale
   (auto-detected from "1:50"-style text, or given). Layers are created from
   stroke colour + line weight, with role hints in the names
-  (PDF-WALL… heaviest, PDF-REIN… red, PDF-DIM… hairlines).
+  (PDF-WALL… heaviest, PDF-REINF… red, PDF-DIM… hairlines).
   Scanned (raster-only) PDFs are rejected with a clear message.
 * **DWG** – converted in the browser with LibreDWG (WebAssembly), see
   app/static/js/common.js. ``sniff`` lets the server recognise a DWG that
@@ -76,7 +76,7 @@ def _aci_from_hex(h):
 def detect_scale(texts: list[str]) -> int | None:
     hits = Counter()
     for t in texts:
-        for m in re.finditer(r"(?<!\d)1\s*:\s*(\d{1,5})(?!\d)", t):
+        for m in re.finditer(r"(?<![\d:])1\s*:\s*(\d{1,5})(?![\d.]|\s*:)", t):
             v = int(m.group(1))
             if v in COMMON_SCALES and v > 1:
                 hits[v] += 1
@@ -89,19 +89,11 @@ def pdf_info(data: bytes) -> dict:
     return {"pages": n}
 
 
-def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[bytes, dict]:
-    """Return (dxf_bytes, meta). ``page`` is 1-based."""
-    import ezdxf
-    from pdfminer.high_level import extract_pages
-    from pdfminer.layout import (LAParams, LTChar, LTCurve, LTFigure, LTImage, LTLine, LTRect,
-                                 LTTextContainer, LTTextLine)
-
-    pages = list(extract_pages(io.BytesIO(data), page_numbers=[max(int(page) - 1, 0)],
-                               laparams=LAParams(line_margin=0.3, char_margin=1.5)))
-    if not pages:
-        raise ValueError(f"The PDF has no page {page}.")
-    lay = pages[0]
-    paths, texts, images = [], [], 0
+def _walk_page(lay):
+    """Collect (paths, texts, images) from one pdfminer LTPage. Coordinates in PDF points."""
+    from pdfminer.layout import (LTChar, LTCurve, LTFigure, LTImage, LTLine, LTRect, LTTextContainer, LTTextLine)
+    paths, texts, rotated = [], [], []
+    images = 0
 
     def walk(obj):
         nonlocal images
@@ -114,18 +106,21 @@ def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[
                 for line in (o if not isinstance(o, LTTextLine) else [o]):
                     if not isinstance(line, LTTextLine):
                         continue
+                    chars = [c for c in line if isinstance(c, LTChar)]
+                    if chars:
+                        a0, b0 = chars[0].matrix[0], chars[0].matrix[1]
+                        rot = math.degrees(math.atan2(b0, a0))
+                    else:
+                        rot = 0.0
+                    if abs(rot) > 45:            # rotated text: pdfminer splits it – regroup ourselves
+                        rotated.extend(chars)
+                        continue
                     s = line.get_text().strip()
                     if not s:
                         continue
-                    chars = [c for c in line if isinstance(c, LTChar)]
                     h = (sum(c.size for c in chars) / len(chars)) if chars else (line.y1 - line.y0)
-                    rot = 0.0
-                    if chars:
-                        a, b = chars[0].matrix[0], chars[0].matrix[1]
-                        rot = math.degrees(math.atan2(b, a))
-                    x, y = (line.x0, line.y0) if abs(rot) < 45 else (line.x1, line.y0)
                     col = _hex(getattr(chars[0].graphicstate, "ncolor", None)) if chars else "000000"
-                    texts.append((x, y, h * 0.72, rot, s, col))
+                    texts.append((line.x0, line.y0, h * 0.72, rot, s, col))
             elif isinstance(o, (LTLine, LTRect, LTCurve)):
                 pts = list(getattr(o, "pts", []) or [])
                 if isinstance(o, LTRect) and len(pts) < 4:
@@ -142,15 +137,43 @@ def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[
                 walk(o)
 
     walk(lay)
-    if not paths and not texts:
-        if images:
-            raise ValueError("This PDF page is a scanned image, not vector line work, so it can't be measured. "
-                             "Export the PDF straight from CAD (Plot to PDF), or use the DWG/DXF.")
-        raise ValueError("No drawing found on this PDF page.")
-    auto = detect_scale([t[4] for t in texts])
-    sc = float(scale) if scale else float(auto or 1)
-    k = PT_MM * sc   # PDF points -> model mm
-    # layer naming by colour + weight with role hints
+    # regroup rotated characters into strings (column by column, reading along the rotation)
+    groups = {}
+    cols = []   # [up, baseline, [chars]]
+    for ch in sorted(rotated, key=lambda c: (c.matrix[1] > 0, c.x1 if c.matrix[1] > 0 else c.x0)):
+        up = ch.matrix[1] > 0
+        base = ch.x1 if up else ch.x0
+        if cols and cols[-1][0] == up and abs(cols[-1][1] - base) < ch.size * 0.35:
+            cols[-1][2].append(ch)
+        else:
+            cols.append([up, base, [ch]])
+    for i, (up, base, chs) in enumerate(cols):
+        groups[(up, i)] = chs
+    for (up, _), chs in groups.items():
+        chs.sort(key=lambda c: c.y0 if up else -c.y0)
+        run = [chs[0]]
+        def flush(run):
+            txt = "".join(c.get_text() for c in run).strip()
+            if txt:
+                size = sum(c.size for c in run) / len(run)
+                x = (run[0].x0 + run[0].x1) / 2 + (size * 0.36 if up else -size * 0.36)
+                y = run[0].y0 if up else run[0].y1
+                col = _hex(getattr(run[0].graphicstate, "ncolor", None))
+                texts.append((x, y, size * 0.72, 90.0 if up else -90.0, txt, col))
+        for c in chs[1:]:
+            prev = run[-1]
+            gap = (c.y0 - prev.y1) if up else (prev.y0 - c.y1)
+            if gap > prev.size * 1.2:
+                flush(run); run = [c]
+            else:
+                run.append(c)
+        flush(run)
+    return paths, texts, images
+
+
+def _build_dxf(paths, texts, sc):
+    import ezdxf
+    k = PT_MM * sc
     widths = sorted({round(p[1] * PT_MM, 2) for p in paths if p[3]})
     heavy = widths[-1] if len(widths) > 1 else None
     doc = ezdxf.new("R2010")
@@ -164,13 +187,12 @@ def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[
             made[name] = True
         return name
 
-    nseg = 0
     for pts, lw, col, stroke, fill, closed in paths:
         wmm = round(lw * PT_MM, 2)
         if not stroke and fill:
             name = layer(f"PDF-HATCH-{col}", _aci_from_hex(col))
         elif _is_red(col):
-            name = layer(f"PDF-REIN-{col}-{wmm:.2f}", 1)
+            name = layer(f"PDF-REINF-{col}-{wmm:.2f}", 1)
         elif heavy is not None and wmm >= heavy and wmm >= 0.35:
             name = layer(f"PDF-WALL-{col}-{wmm:.2f}", _aci_from_hex(col))
         elif wmm <= 0.13:
@@ -178,16 +200,56 @@ def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[
         else:
             name = layer(f"PDF-LINE-{col}-{wmm:.2f}", _aci_from_hex(col))
         msp.add_lwpolyline([(x * k, y * k) for x, y in pts], close=closed, dxfattribs={"layer": name})
-        nseg += 1
     for x, y, h, rot, s, col in texts:
         msp.add_text(s, dxfattribs={"layer": layer("PDF-TEXT", 7), "height": max(h * k, 0.1),
                                     "insert": (x * k, y * k), "rotation": rot})
     buf = io.StringIO()
     doc.write(buf)
-    meta = {"source": "pdf", "page": int(page), "scale": sc, "scale_detected": auto, "paths": nseg,
+    return buf.getvalue().encode("utf-8")
+
+
+def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[bytes, dict]:
+    """Return (dxf_bytes, meta) for one page. ``page`` is 1-based."""
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import LAParams
+    pages = list(extract_pages(io.BytesIO(data), page_numbers=[max(int(page) - 1, 0)],
+                               laparams=LAParams(line_margin=0.3, char_margin=1.5)))
+    if not pages:
+        raise ValueError(f"The PDF has no page {page}.")
+    lay = pages[0]
+    paths, texts, images = _walk_page(lay)
+    if not paths and not texts:
+        if images:
+            raise ValueError("This PDF page is a scanned image, not vector line work, so it can't be measured. "
+                             "Export the PDF straight from CAD (Plot to PDF), or use the DWG/DXF.")
+        raise ValueError("No drawing found on this PDF page.")
+    auto = detect_scale([t[4] for t in texts])
+    sc = float(scale) if scale else float(auto or 1)
+    meta = {"source": "pdf", "page": int(page), "scale": sc, "scale_detected": auto, "paths": len(paths),
             "texts": len(texts), "page_size_mm": [round(lay.width * PT_MM), round(lay.height * PT_MM)]}
     try:
         meta.update(pdf_info(data))
     except Exception:
         pass
-    return buf.getvalue().encode("utf-8"), meta
+    return _build_dxf(paths, texts, sc), meta
+
+
+def pdf_document(data: bytes, scales: dict | None = None, max_pages: int = 60) -> list[dict]:
+    """Read every page of a drawing set once. Returns per-page dicts with dxf bytes, text and stats."""
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import LAParams
+    out = []
+    scales = {int(k): v for k, v in (scales or {}).items() if v}
+    for i, lay in enumerate(extract_pages(io.BytesIO(data), laparams=LAParams(line_margin=0.3, char_margin=1.5))):
+        if i >= max_pages:
+            break
+        paths, texts, images = _walk_page(lay)
+        auto = detect_scale([t[4] for t in texts])
+        sc = float(scales.get(i + 1) or auto or 1)
+        page = {"page": i + 1, "paths": len(paths), "texts": len(texts), "images": images, "scale": sc,
+                "scale_detected": auto, "text": [t[4] for t in texts],
+                "text_items": [(t[0], t[1], t[2], t[4]) for t in texts],
+                "size_mm": [round(lay.width * PT_MM), round(lay.height * PT_MM)]}
+        page["dxf"] = _build_dxf(paths, texts, sc) if (paths or texts) else None
+        out.append(page)
+    return out

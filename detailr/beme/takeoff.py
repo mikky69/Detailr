@@ -116,7 +116,14 @@ def takeoff(src, layer_map: dict | None = None, defaults: dict | None = None) ->
     t_int = _parallel_gap(wall_segs["wall_int"]) or d["int_t"]
     # building outline: largest closed polyline on wall/room/any layer, else extents
     outline = None
-    cands = [cw for cw in closed_walls]
+    ex = data["extents"]
+    ew, eh = max(ex[2] - ex[0], 1), max(ex[3] - ex[1], 1)
+
+    def is_sheet_frame(pts):
+        xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+        return (max(xs) - min(xs)) >= 0.85 * ew and (max(ys) - min(ys)) >= 0.85 * eh
+
+    cands = [cw for cw in closed_walls if not is_sheet_frame(cw[0])]
     if cands:
         outline = max(cands, key=lambda c: c[1])[0]
     if outline is None:

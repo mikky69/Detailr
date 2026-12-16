@@ -1,3 +1,5 @@
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from fastapi.testclient import TestClient
@@ -86,3 +88,51 @@ def test_dwg_needs_browser():
     import base64
     r = c.post("/api/dxf/preview", json={"file_gz": base64.b64encode(b"AC1015\x00\x00binary").decode()})
     assert r.status_code == 415
+
+
+def test_drawing_set_beme():
+    """Multi-page set: cover/notes skipped, plan measured once, bars collected without double counting."""
+    r = c.post("/api/beme/document", json={"file_id": "sample:drawing_set.pdf"}); assert r.status_code == 200, r.text
+    d = r.json()
+    kinds = {p["page"]: p["kind"] for p in d["pages"]}
+    assert kinds[1] == "cover" and kinds[2] == "notes" and kinds[3] == "arch_plan" and kinds[7] == "schedule"
+    assert not d["pages"][0]["include"] and d["plan_page"] == 3
+    assert abs(d["quantities"]["gross_floor_area_m2"] - 120) < 2
+    assert d["merged"] and all(r["length"] for r in d["rebar"])
+    assert d["footings"][0]["n"] == 8 and d["columns"][0]["tag"] == "C1"
+    q = d["quantities"]; q["structural"] = {"rebar": d["rebar"], "footings": d["footings"], "columns": d["columns"]}
+    b = c.post("/api/beme/build", json={"quantities": q}).json()
+    assert b["structural_used"]["rebar_kg_measured"] > 400
+    assert any("pad footing F1" in i["desc"] for bl in b["bills"] for i in bl["items"])
+
+
+def test_bar_size_choice_and_cantilever():
+    r = c.post("/api/design/rc-beam", json={"code": "BS", "b": 300, "h": 600, "M_sag": 200, "M_hog": 120, "V": 150,
+                                            "bot_dia": "20", "top_dia": "16", "grade": "C16/20"}).json()
+    assert r["outputs"]["detail"]["bottom"].endswith("Y20") and r["outputs"]["detail"]["top"].endswith("Y16")
+    assert any("C16/20" in w for w in r["warnings"])
+    r = c.post("/api/design/rc-beam", json={"code": "BS", "b": 230, "h": 450, "support": "cant", "span": 3,
+                                            "gk": 12, "qk": 5, "M_sag": 0, "V": 0}).json()
+    assert r["inputs"]["M_hog"] > 100 and "post_tensioning" in r["outputs"]
+
+
+def test_review_and_all_pages():
+    j = c.post("/api/dxf/preview", json={"file_id": "sample:beam_detail.dxf"}).json()
+    sev = [i["severity"] for i in j["review"]["issues"]]
+    assert sev.count("error") == 0, "clean sample must not report errors"
+    assert {m["dia"] for m in j["marks"]} <= {10, 16, 20}
+    layers = j["layers"]; hexes = [l["hex"] for l in layers.values() if "hex" in l]
+    assert len(hexes) == len(set(hexes)), "every layer gets its own colour"
+    # a drawing with deliberately bad marks
+    import ezdxf, io, base64, gzip
+    doc = ezdxf.readfile(str(ROOT / "samples" / "beam_detail.dxf"))
+    doc.modelspace().add_text("Y50-08-150", dxfattribs={"layer": "S-TEXT", "height": 80, "insert": (7500, -700)})
+    doc.modelspace().add_text("Y10-03-200", dxfattribs={"layer": "S-TEXT", "height": 80, "insert": (7500, -850)})
+    buf = io.StringIO(); doc.write(buf)
+    gz = base64.b64encode(gzip.compress(buf.getvalue().encode())).decode()
+    j = c.post("/api/dxf/preview", json={"file_gz": gz}).json()
+    assert [i["severity"] for i in j["review"]["issues"]].count("error") == 2
+    j = c.post("/api/dxf/preview", json={"file_id": "sample:drawing_set.pdf", "pdf_page": 5}).json()
+    assert any("link spacing" in i["title"] for i in j["review"]["issues"])
+    r = c.post("/api/dxf/export", json={"file_id": "sample:drawing_set.pdf", "options": {"all_pages": True, "sheet": "A3"}})
+    assert r.status_code == 200 and r.content[:4] == b"%PDF"

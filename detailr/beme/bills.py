@@ -63,7 +63,7 @@ DEFAULTS = {
     "labour_pct": 30.0, "overhead_profit_pct": 15.0, "waste_pct": 5.0,
     "prelim_pct": 5.0, "contingency_pct": 5.0, "vat_pct": 7.5, "services_per_m2": 25000.0,
     "external_works_sum": 0.0, "security_doors": 1, "reinforced_strip": False,
-    "upper_floor_slab": 0.15, "title": "Proposed bungalow", "client": "", "location": "Ilorin, Kwara State",
+    "upper_floor_slab": 0.15, "pad_depth": 1.2, "title": "Proposed bungalow", "client": "", "location": "Ilorin, Kwara State",
 }
 
 
@@ -116,6 +116,28 @@ def build_beme(q: dict, params: dict | None = None, prices: dict | None = None) 
             mats[kk] += m[kk]
 
     rebar_rate = (pr["rebar_t"] / 1000 + 0.01 * pr["binding_wire_kg"]) * waste * lab * ohp
+    st = q.get("structural") or {}
+    srebar = [r for r in st.get("rebar", []) if r.get("include", True) and float(r.get("kg") or 0) > 0]
+    measured = {}
+    for r in srebar:
+        measured.setdefault(r.get("element", "detail"), []).append(r)
+    rebar_by_dia = {}
+    EL_NAME = {"foundation": "foundations", "column": "columns", "beam": "beams and lintels", "slab": "slabs",
+               "stair": "staircase", "detail": "structural members"}
+
+    def measured_items(bill, element):
+        rows = measured.get(element, [])
+        by = {}
+        for r in rows:
+            key = (r.get("type", "Y"), int(r["dia"]))
+            by[key] = by.get(key, 0) + float(r["kg"])
+        for (g, d), kg in sorted(by.items(), key=lambda kv: kv[0][1]):
+            kind = "mild steel" if g == "R" else "high yield"
+            bill.add(f"{g}{d} {kind} bar reinforcement in {EL_NAME.get(element, element)} – cut, bent and fixed "
+                     f"(measured from bar schedules/drawings)", "kg", kg, rebar_rate)
+            mats["rebar_kg"] += kg
+            rebar_by_dia[d] = rebar_by_dia.get(d, 0) + kg
+        return sum(by.values())
     storeys = int(p["storeys"])
     H = float(p["wall_height"])
     t_e = q.get("external_wall_thickness_mm", 225) / 1000
@@ -168,6 +190,29 @@ def build_beme(q: dict, params: dict | None = None, prices: dict | None = None) 
     for kk in ("cement_bags", "sand_m3"):
         mats[kk] += mm[kk]
     take_conc("1:3:6", sub_wall * 0.04)
+    pad_v = 0.0
+    for f in st.get("footings", []):
+        if not f.get("include", True):
+            continue
+        a, bb, c, n = float(f["a"]) / 1000, float(f["b"]) / 1000, float(f.get("c") or 450) / 1000, int(f.get("n") or 1)
+        dep = float(p.get("pad_depth", 1.2))
+        b.add(f"Excavate for pad footing {f['tag']} ({n} No.) not exceeding {dep} m deep", "m³", n * (a + 0.6) * (bb + 0.6) * dep,
+              pr["labour_day"] / 1.5 * ohp)
+        b.add(f"Plain concrete (1:3:6) blinding 50 mm under pad footing {f['tag']}", "m³", n * a * bb * 0.05, conc_rate("1:3:6"))
+        take_conc("1:3:6", n * a * bb * 0.05)
+        v = n * a * bb * c
+        pad_v += v
+        b.add(f"Reinforced concrete (1:2:4) in pad footing {f['tag']} {f['a']}×{f['b']}×{int(c*1000)} mm ({n} No.)", "m³", v,
+              conc_rate("1:2:4"))
+        take_conc("1:2:4", v)
+        b.add(f"Formwork to sides of pad footing {f['tag']}", "m²", n * 2 * (a + bb) * c, pr["formwork_m2"] * ohp)
+        mats["formwork_m2"] += n * 2 * (a + bb) * c
+    if measured.get("foundation"):
+        measured_items(b, "foundation")
+    elif pad_v:
+        kg = pad_v * float(p["rebar_found_kgm3"]) * 1.6
+        b.add("High-yield reinforcement in pad footings (estimated – no bar schedule found)", "kg", kg, rebar_rate)
+        mats["rebar_kg"] += kg
     back = trench - strip - blind - (Le * t_e + Li * t_i) * (float(p["found_depth"]) - float(p["strip_thickness"]))
     b.add("Return, fill and ram selected excavated material around foundation", "m³", max(back, 0), pr["labour_day"] / 3 * ohp)
     infill = NFA * float(p["fill_depth"])
@@ -188,37 +233,85 @@ def build_beme(q: dict, params: dict | None = None, prices: dict | None = None) 
     b = _Bill(3, "REINFORCED CONCRETE FRAME (COLUMNS, LINTELS, BEAMS)")
     ncol = int(p["columns"] or q.get("columns", {}).get("count") or max(4, round(Le / 3.5)))
     cs = float(p["column_size"])
-    col_v = ncol * cs * cs * (H + 0.6) * storeys
-    b.add(f"Reinforced concrete (1:2:4) in columns {cs*1000:.0f}×{cs*1000:.0f} mm ({ncol} No. per floor)", "m³", col_v,
-          conc_rate("1:2:4"))
-    take_conc("1:2:4", col_v)
+    scols = [c for c in st.get("columns", []) if c.get("include", True)]
+    if scols:
+        col_v, fw_col, ncol = 0.0, 0.0, 0
+        for c in scols:
+            a, bb, n = float(c["a"]) / 1000, float(c["b"]) / 1000, int(c.get("n") or 1)
+            hh = float(c["h"]) / 1000 if c.get("h") else (H + 0.6) * storeys
+            v = n * a * bb * hh
+            col_v += v; fw_col += n * 2 * (a + bb) * hh; ncol += n
+            b.add(f"Reinforced concrete (1:2:4) in column {c['tag']} {c['a']}×{c['b']} mm ({n} No. × {hh:.2f} m, from drawings)",
+                  "m³", v, conc_rate("1:2:4"))
+        take_conc("1:2:4", col_v)
+    else:
+        col_v = ncol * cs * cs * (H + 0.6) * storeys
+        fw_col = ncol * 4 * cs * (H + 0.6) * storeys
+        b.add(f"Reinforced concrete (1:2:4) in columns {cs*1000:.0f}×{cs*1000:.0f} mm ({ncol} No. per floor)", "m³", col_v,
+              conc_rate("1:2:4"))
+        take_conc("1:2:4", col_v)
     lint_v = (Le * t_e + Li * t_i) * float(p["lintel_depth"]) * storeys
     b.add(f"Reinforced concrete (1:2:4) in continuous lintel band {p['lintel_depth']*1000:.0f} mm deep", "m³", lint_v,
           conc_rate("1:2:4"))
     take_conc("1:2:4", lint_v)
-    ring_v = Le * t_e * float(p["ring_beam_depth"])
-    b.add(f"Reinforced concrete (1:2:4) in roof ring beam {t_e*1000:.0f}×{p['ring_beam_depth']*1000:.0f} mm", "m³",
-          ring_v, conc_rate("1:2:4"))
-    take_conc("1:2:4", ring_v)
-    kg = col_v * float(p["rebar_col_kgm3"]) + (lint_v + ring_v) * float(p["rebar_beam_kgm3"])
-    b.add("High-yield (Y) and mild-steel (R) reinforcement to BS 4449 in columns, lintels and beams", "kg", kg, rebar_rate)
-    mats["rebar_kg"] += kg
-    fw = ncol * 4 * cs * (H + 0.6) * storeys + (Le + Li) * 2 * float(p["lintel_depth"]) * storeys + Le * (2 * float(p["ring_beam_depth"]) + t_e)
+    sbeams = [x for x in st.get("beams", []) if x.get("include", True)]
+    if sbeams:
+        ring_v = 0.0
+        for x in sbeams:
+            v = float(x["length_m"]) * float(x["b"]) / 1000 * float(x["h"]) / 1000
+            ring_v += v
+            b.add(f"Reinforced concrete (1:2:4) in {x['tag'].lower()} {x['b']}×{x['h']} mm, {x['length_m']} m run (from drawings)",
+                  "m³", v, conc_rate("1:2:4"))
+        take_conc("1:2:4", ring_v)
+        fw_beams = sum(float(x["length_m"]) * (2 * float(x["h"]) + float(x["b"])) / 1000 for x in sbeams)
+    else:
+        fw_beams = None
+        ring_v = Le * t_e * float(p["ring_beam_depth"])
+        b.add(f"Reinforced concrete (1:2:4) in roof ring beam {t_e*1000:.0f}×{p['ring_beam_depth']*1000:.0f} mm", "m³",
+              ring_v, conc_rate("1:2:4"))
+        take_conc("1:2:4", ring_v)
+    if measured.get("column"):
+        measured_items(b, "column")
+    else:
+        kg = col_v * float(p["rebar_col_kgm3"])
+        b.add(f"High-yield and mild-steel reinforcement in columns (estimated at {p['rebar_col_kgm3']} kg/m³)", "kg", kg, rebar_rate)
+        mats["rebar_kg"] += kg
+    if measured.get("beam"):
+        measured_items(b, "beam")
+    else:
+        kg = (lint_v + ring_v) * float(p["rebar_beam_kgm3"])
+        b.add(f"High-yield and mild-steel reinforcement in lintels and beams (estimated at {p['rebar_beam_kgm3']} kg/m³)", "kg", kg, rebar_rate)
+        mats["rebar_kg"] += kg
+    for el in (("stair", "detail") if storeys > 1 else ("slab", "stair", "detail")):
+        if measured.get(el):
+            measured_items(b, el)
+    fw = fw_col + (Le + Li) * 2 * float(p["lintel_depth"]) * storeys + (fw_beams if fw_beams is not None else Le * (2 * float(p["ring_beam_depth"]) + t_e))
     b.add("Sawn formwork to sides and soffits of columns, lintels and beams", "m²", fw, pr["formwork_m2"] * ohp)
     mats["formwork_m2"] += fw
     bills.append(b)
 
     if storeys > 1:
         b = _Bill(4, "UPPER FLOORS")
-        sl = GFA * float(p["upper_floor_slab"]) * (storeys - 1)
-        b.add(f"Reinforced concrete (1:2:4) suspended floor slab {p['upper_floor_slab']*1000:.0f} mm thick", "m³", sl,
-              conc_rate("1:2:4"))
+        sslabs = [x for x in st.get("slabs", []) if x.get("include", True)]
+        if sslabs:
+            sl = sum(float(x["area"]) * float(x["d"]) / 1000 for x in sslabs)
+            sarea = sum(float(x["area"]) for x in sslabs)
+            b.add(f"Reinforced concrete (1:2:4) suspended slab {sslabs[0]['d']} mm thick, {sarea:.0f} m² (panels measured from drawings)",
+                  "m³", sl, conc_rate("1:2:4"))
+        else:
+            sl = GFA * float(p["upper_floor_slab"]) * (storeys - 1)
+            sarea = GFA * (storeys - 1)
+            b.add(f"Reinforced concrete (1:2:4) suspended floor slab {p['upper_floor_slab']*1000:.0f} mm thick", "m³", sl,
+                  conc_rate("1:2:4"))
         take_conc("1:2:4", sl)
-        kg = sl * float(p["rebar_slab_kgm3"])
-        b.add("High-yield reinforcement in suspended slabs", "kg", kg, rebar_rate)
-        mats["rebar_kg"] += kg
-        b.add("Formwork to soffit of suspended slab incl. props", "m²", GFA * (storeys - 1), pr["formwork_m2"] * ohp)
-        mats["formwork_m2"] += GFA * (storeys - 1)
+        if measured.get("slab"):
+            measured_items(b, "slab")
+        else:
+            kg = sl * float(p["rebar_slab_kgm3"])
+            b.add(f"High-yield reinforcement in suspended slabs (estimated at {p['rebar_slab_kgm3']} kg/m³)", "kg", kg, rebar_rate)
+            mats["rebar_kg"] += kg
+        b.add("Formwork to soffit of suspended slab incl. props", "m²", sarea, pr["formwork_m2"] * ohp)
+        mats["formwork_m2"] += sarea
         bills.append(b)
 
     # ---------------------------------------------------------------- 5 roof
@@ -348,9 +441,13 @@ def build_beme(q: dict, params: dict | None = None, prices: dict | None = None) 
         ("Sandcrete blocks 225 mm (9\")", math.ceil(mats["blocks_9in"]), "nr", pr["block_9in"]),
         ("Sandcrete blocks 150 mm (6\")", math.ceil(mats["blocks_6in"]), "nr", pr["block_6in"]),
         ("Reinforcement bars (Y/R)", round(rebar_t, 3), "t", pr["rebar_t"]),
-        ("  – Y16 main bars (approx. 55%)", math.ceil(rebar_t * 0.55 * 1000 / (12 * 1.58)), "lengths (12 m)", None),
-        ("  – Y12 bars (approx. 25%)", math.ceil(rebar_t * 0.25 * 1000 / (12 * 0.888)), "lengths (12 m)", None),
-        ("  – R8/Y8 links (approx. 20%)", math.ceil(rebar_t * 0.20 * 1000 / (12 * 0.395)), "lengths (12 m)", None),
+        *([(f"  – Ø{d} mm (measured {kg:,.0f} kg)", math.ceil(kg / (12 * d * d / 162.2)), "lengths (12 m)", None)
+           for d, kg in sorted(rebar_by_dia.items())] +
+          ([("  – remainder estimated, Y12/Y16 mix", math.ceil((rebar_t * 1000 - sum(rebar_by_dia.values())) / (12 * 1.2)), "lengths (12 m)", None)]
+           if rebar_t * 1000 - sum(rebar_by_dia.values()) > 1 else []) if rebar_by_dia else
+          [("  – Y16 main bars (approx. 55%)", math.ceil(rebar_t * 0.55 * 1000 / (12 * 1.58)), "lengths (12 m)", None),
+           ("  – Y12 bars (approx. 25%)", math.ceil(rebar_t * 0.25 * 1000 / (12 * 0.888)), "lengths (12 m)", None),
+           ("  – R8/Y8 links (approx. 20%)", math.ceil(rebar_t * 0.20 * 1000 / (12 * 0.395)), "lengths (12 m)", None)]),
         ("Binding wire", round(mats["binding_wire_kg"], 1), "kg", pr["binding_wire_kg"]),
         ("BRC mesh A142", round(mats["brc_mesh_m2"], 1), "m²", pr["brc_mesh_m2"]),
         ("Laterite filling", round(mats["laterite_m3"], 1), "m³", pr["laterite_m3"]),
@@ -367,7 +464,8 @@ def build_beme(q: dict, params: dict | None = None, prices: dict | None = None) 
              for n, qv, u, r in schedule]
     return {
         "title": p["title"], "client": p["client"], "location": p["location"],
-        "params": p, "quantities": {k: v for k, v in q.items() if k not in ("prims", "opening_list", "layers", "source", "outline", "extents")},
+        "params": p, "quantities": {k: v for k, v in q.items() if k not in ("prims", "opening_list", "layers", "source", "outline", "extents", "structural")},
+        "structural_used": {"rebar_rows": len(srebar), "rebar_kg_measured": round(sum(float(r["kg"]) for r in srebar), 1), "footings": len(st.get("footings", [])), "columns": len(st.get("columns", [])), "beams": len(st.get("beams", [])), "slabs": len(st.get("slabs", []))},
         "bills": [x.to_dict() for x in bills],
         "summary": {"bills": [{"no": x.no, "title": x.title, "total": x.total()} for x in bills],
                     "subtotal": round(sub, 2), "contingency": round(cont, 2), "vat": round(vat, 2),

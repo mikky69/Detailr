@@ -35,6 +35,54 @@ def _mat(code, grade, fy):
     return c, fy, fy / 1.15
 
 
+def _grade_note(R, code, c):
+    """Low grades (C16/20, fcu 20) are still common on site – allowed, but flagged."""
+    if c["fck"] < 20:
+        R.warnings.append(
+            f"{c['grade']} (fcu {c['fcu']}) is below the usual minimum for reinforced concrete "
+            f"({'BS 8110 durability tables start at C25/30–C30/37' if code == 'BS' else 'EC2 Table E.1N indicative minimum C20/25 for XC1'}). "
+            "Acceptable for blinding / mass concrete; for structural members increase cover and confirm durability with the engineer.")
+
+
+def _dias(choice, default):
+    """User-chosen bar size (blank = let the design choose)."""
+    try:
+        d = int(float(str(choice).upper().replace("Y", "").replace("H", "").replace("T", "").replace("B", "") or 0))
+    except ValueError:
+        d = 0
+    return (d,) if d in REBAR else default
+
+
+# ---------------------------------------------------------------- post-tensioning (preliminary, load balancing)
+STRAND = {"name": "15.2 mm 7-wire strand (BS 5896 / EN 10138 Y1860S7)", "A": 140.0, "Fpk": 260.7}
+
+
+def pt_option(code, b, h, span, support, w_bal, cover=30, link=10, fc=30):
+    """Preliminary load-balancing estimate. w_bal = load to balance (kN/m), usually permanent load.
+    Cantilever: tendon high over the support, at the centroid at the tip → P = w L² / (2e).
+    Simply supported: parabolic drape → P = w L² / (8e).  Continuous: ≈ wL²/(10e)."""
+    duct = 70  # flat/round duct for 4–5 strands, mm
+    e = h / 2 - cover - link - duct / 2
+    if e <= 40:
+        return None
+    k = {"cant": 2.0, "ss": 8.0, "cont": 10.0, "int": 12.0}.get(support, 8.0)
+    P = w_bal * span ** 2 / (k * e / 1000)   # kN
+    Pj = 0.75 * STRAND["Fpk"]                 # jacking force per strand
+    Pe = 0.80 * Pj                            # after ~20 % short + long-term losses (preliminary)
+    n = max(2, math.ceil(P / Pe))
+    sig = n * Pe * 1e3 / (b * h)
+    out = {"P_req_kN": round(P, 1), "e_mm": round(e), "strand": STRAND["name"], "n_strands": n,
+           "P_eff_per_strand_kN": round(Pe, 1), "precompression_Nmm2": round(sig, 2),
+           "w_balanced_kNm": round(w_bal, 2)}
+    notes = []
+    if sig > 0.33 * fc * 0.6:
+        notes.append("Mean precompression is high – increase the section or balance less load.")
+    if sig < 0.7:
+        notes.append("Precompression below ~0.7 N/mm² – PT gives little benefit here; a deeper RC section may be cheaper.")
+    out["notes"] = notes
+    return out
+
+
 def _letter(code):
     return standards.DRAWING[code]["grade_letter"]
 
@@ -76,19 +124,50 @@ def vrdc_ec(As, b, d, fck):
 
 # ============================================================================ beam
 def beam(code="BS", b=300, h=600, cover=30, link=10, grade=None, fy=None, fyv=None, M_sag=200.0,
-         M_hog=0.0, V=150.0, span=6.0, support="ss", bf=None, hf=None, title=None) -> DesignResult:
+         M_hog=0.0, V=150.0, span=6.0, support="ss", bf=None, hf=None, title=None,
+         bot_dia=None, top_dia=None, gk=0.0, qk=0.0, Pg=0.0, Pq=0.0, pt=False) -> DesignResult:
+    """RC beam. Bar sizes: leave bot_dia/top_dia blank for the design to choose, or give e.g. 20 / 16
+    to redesign with those sizes. If gk/qk (UDL, kN/m, incl. self-weight) or Pg/Pq (point load at
+    mid-span, or at the tip of a cantilever) are given, the design moments and shear are worked out."""
     code = standards.code(code)
     c, fy, fyd = _mat(code, grade, fy)
     fyv = fyv or fy
     fc = c["fcu"] if code == "BS" else c["fck"]
     L = _letter(code)
-    dia_guess = 20
+    link = int(link or 10)
+    bot = _dias(bot_dia, None); top = _dias(top_dia, None)
+    cant = support == "cant"
+    main = (top if cant else bot) or (20,)
+    dia_guess = main[0]
     d = h - cover - link - dia_guess / 2
-    d2 = cover + link + 8
-    R = DesignResult("rc-beam", code, title or f"RC beam {b}×{h}",
+    d2 = cover + link + ((bot if cant else top) or (16,))[0] / 2
+    R = DesignResult("rc-beam", code, title or (f"RC cantilever beam {b}×{h}" if cant else f"RC beam {b}×{h}"),
                      inputs={"b": b, "h": h, "cover": cover, "grade": grade, "fy": fy, "M_sag": M_sag,
-                             "M_hog": M_hog, "V": V, "span": span, "support": support})
+                             "M_hog": M_hog, "V": V, "span": span, "support": support,
+                             "bot_dia": bot_dia or "auto", "top_dia": top_dia or "auto"})
+    _grade_note(R, code, c)
+    gG, gQ = (1.4, 1.6) if code == "BS" else (1.35, 1.5)
+    if (gk or qk or Pg or Pq) and span:
+        w = gG * (gk or 0) + gQ * (qk or 0)
+        P = gG * (Pg or 0) + gQ * (Pq or 0)
+        if cant:
+            M_sag, M_hog, V = 0.0, w * span ** 2 / 2 + P * span, w * span + P
+            R.step(f"Cantilever, L = {span} m: w = {gG}×{gk or 0}+{gQ}×{qk or 0} = {w:.2f} kN/m, tip load P = {P:.1f} kN → "
+                   f"M = wL²/2 + PL = {M_hog:.1f} kN·m (hogging, top steel), V = wL + P = {V:.1f} kN")
+        elif support == "ss":
+            M_sag, M_hog, V = w * span ** 2 / 8 + P * span / 4, 0.0, w * span / 2 + P / 2
+            R.step(f"Simply supported, L = {span} m: w = {w:.2f} kN/m, P = {P:.1f} kN at mid-span → "
+                   f"M = wL²/8 + PL/4 = {M_sag:.1f} kN·m, V = {V:.1f} kN")
+        else:
+            M_sag, M_hog, V = 0.086 * w * span ** 2 + P * span / 5, 0.086 * w * span ** 2 + P * span / 6, 0.6 * w * span + P / 2
+            R.step(f"Continuous (BS 8110 Table 3.5 style coefficients): w = {w:.2f} kN/m → M+ ≈ {M_sag:.1f}, M− ≈ {M_hog:.1f} kN·m, V ≈ {V:.1f} kN")
+        R.inputs.update({"M_sag": round(M_sag, 1), "M_hog": round(M_hog, 1), "V": round(V, 1)})
+    elif cant and M_sag and not M_hog:
+        M_hog, M_sag = M_sag, 0.0
+        R.step("Cantilever: the moment is hogging – main steel goes in the top.")
     R.step(f"{'fcu' if code=='BS' else 'fck'} = {fc} N/mm², fy = {fy} N/mm², d = {h}−{cover}−{link}−{dia_guess/2:.0f} = {d:.0f} mm")
+    if bot or top:
+        R.step("Bar sizes fixed by the user: " + ", ".join(x for x in (f"bottom {L}{bot[0]}" if bot else "", f"top {L}{top[0]}" if top else "") if x))
     out = {}
     for label, M, width in (("bottom (sagging)", M_sag, bf or b), ("top (hogging)", M_hog, b)):
         if not M:
@@ -104,19 +183,23 @@ def beam(code="BS", b=300, h=600, cover=30, link=10, grade=None, fy=None, fyv=No
         f = flexure(code, M, width, d, d2, fc, fyd if code == "BS" else fy)
         Amin = (0.0013 if code == "BS" else max(0.26 * c["fctm"] / fy, 0.0013)) * b * (h if code == "BS" else d)
         Areq = max(f["As"], Amin)
-        bars = choose_bars(Areq, b, cover, link)
-        bars["label"] = f"{bars['n']}{L}{bars['dia']}"
+        user = bot if label.startswith("bottom") else top
+        bars = choose_bars(Areq, b, cover, link, dias=user or (12, 16, 20, 25, 32))
+        bars["label"] = f"{bars['n']}{L}{bars['dia']}" + (" (2 layers)" if bars.get("clear", 1) == 0 else "")
+        if user and bars.get("clear", 1) == 0:
+            R.warnings.append(f"{L}{user[0]} {label}: {bars['n']} bars do not fit in one layer of a {b} mm beam – "
+                              "use a larger bar size or a wider beam.")
         R.step(f"{label}: M = {M:.1f} kN·m, K = {f['K']:.4f} (K' = {f['Kp']}), z = {f['z']:.0f} mm, "
                f"As,req = {f['As']:.0f} mm² (min {Amin:.0f}) → provide {bars['label']} ({bars['As']:.0f} mm²)")
         R.add(f"Flexure {label}", "3.4.4.4" if code == "BS" else "6.1 / UK NA", Areq, bars["As"], "mm²")
         out[label] = {**bars, "As_req": f["As"]}
         if f["As2"] > 0:
-            b2 = choose_bars(f["As2"], b, cover, link, dias=(12, 16, 20, 25))
+            b2 = choose_bars(f["As2"], b, cover, link, dias=(top if label.startswith("bottom") else bot) or (12, 16, 20, 25))
             b2["label"] = f"{b2['n']}{L}{b2['dia']}"
             out[label + " compression"] = b2
             R.step(f"Compression steel required As' = {f['As2']:.0f} mm² → {b2['label']}")
         R.add(f"Max steel {label}", "3.12.6.1" if code == "BS" else "9.2.1.1(3)", bars["As"], 0.04 * b * h, "mm²")
-    As_t = out.get("bottom (sagging)", {"As": 2 * REBAR[16], "As_req": 0})
+    As_t = out.get("top (hogging)" if cant else "bottom (sagging)", {"As": 2 * REBAR[16], "As_req": 0})
     # shear
     if V:
         if code == "BS":
@@ -161,7 +244,7 @@ def beam(code="BS", b=300, h=600, cover=30, link=10, grade=None, fy=None, fyv=No
             if span > 10 and support != "cant":
                 basic *= 10 / span
             fs = 2 * fy * req / (3 * prov)
-            Mbd = M_sag * 1e6 / (b * d * d) if M_sag else 0.5
+            Mbd = (M_hog if cant else M_sag) * 1e6 / (b * d * d) if (M_hog if cant else M_sag) else 0.5
             mf = min(0.55 + (477 - fs) / (120 * (0.9 + Mbd)), 2.0)
             allow = basic * mf
             R.step(f"Deflection (3.4.6): basic L/d = {basic:.1f}, fs = {fs:.0f}, MF = {mf:.2f} → allowable {allow:.1f}")
@@ -178,7 +261,34 @@ def beam(code="BS", b=300, h=600, cover=30, link=10, grade=None, fy=None, fyv=No
                 ld *= 7 / span
             allow = ld
             R.step(f"Deflection (7.4.2 eq.7.16): ρ = {rho:.4f}, ρ0 = {r0:.4f}, allowable L/d = {allow:.1f}")
-        R.add("Span/effective depth", "3.4.6" if code == "BS" else "7.4.2", span * 1000 / d, allow, "–")
+        chk = R.add("Span/effective depth", "3.4.6" if code == "BS" else "7.4.2", span * 1000 / d, allow, "–")
+        ld_fail = span * 1000 / d > allow
+        if ld_fail:
+            h_req = math.ceil((span * 1000 / allow + cover + link + dia_guess / 2) / 25) * 25
+            R.warnings.append(f"Deflection governs: increase depth to about h = {h_req} mm, or use post-tensioning (see below).")
+            R.outputs["h_required_mm"] = h_req
+        # post-tensioning option
+        long_span = (cant and span >= 3.0) or (not cant and span >= 9.0)
+        if pt or ld_fail or long_span:
+            # permanent load to balance; a point load P is replaced by the UDL giving the same moment (2P/L)
+            wg = ((gk or 0) + 2 * (Pg or 0) / max(span, 0.1)) if (gk or Pg) else b * h * 24e-6
+            o = pt_option(code, b, h, span, support, wg, cover, link, fc)
+            if o:
+                R.outputs["post_tensioning"] = o
+                R.step(f"Post-tensioning option (preliminary, load balancing): balance w = {o['w_balanced_kNm']} kN/m "
+                       f"with drape e = {o['e_mm']} mm → P = wL²/({'2' if cant else '8' if support == 'ss' else '10'}e) = {o['P_req_kN']} kN "
+                       f"→ {o['n_strands']} no. {o['strand']} at {o['P_eff_per_strand_kN']} kN effective each; "
+                       f"mean precompression {o['precompression_Nmm2']} N/mm²")
+                R.warnings.append(
+                    f"Post-tensioning: about {o['n_strands']} × 15.2 mm strands ({o['P_req_kN']:.0f} kN effective) would balance the permanent load"
+                    + (", anchored at the back span / supporting beam and profiled high over the support" if cant else ", draped parabolically")
+                    + ". Keep the designed rebars as the bonded/ULS reinforcement; PT controls deflection and cracking. "
+                    "Final PT design (losses, anchorage zones, transfer stresses) by a PT specialist to "
+                    + ("BS 8110 Section 4 / Concrete Society TR43." if code == "BS" else "EC2 5.10 / Concrete Society TR43.")
+                    + (" " + " ".join(o["notes"]) if o["notes"] else ""))
+        if cant:
+            R.warnings.append("Cantilever: anchor the top bars into the back span or support at least a full tension "
+                              "lap/anchorage length beyond the face, and check the back span against uplift/overturning.")
     R.outputs["reinforcement"] = out
     R.outputs["detail"] = {"b": b, "h": h, "cover": cover, "bottom": out.get("bottom (sagging)", {}).get("label", f"2{L}12"),
                            "top": out.get("top (hogging)", {}).get("label", f"2{L}12"),
@@ -194,7 +304,7 @@ ONEWAY_COEF = {  # BS 8110 Table 3.12 (moments ×FL, shears ×F)
 
 
 def slab(code="BS", lx=4.0, ly=6.0, h=175, cover=25, grade=None, fy=None, gk=5.0, qk=2.5,
-         support="ss", continuous_spans=1) -> DesignResult:
+         support="ss", continuous_spans=1, bar_dia=None) -> DesignResult:
     """Slab design. One-way if ly/lx > 2 (or continuous_spans>1 one-way), else two-way simply supported (BS 8110 eq.13)."""
     code = standards.code(code)
     c, fy, fyd = _mat(code, grade, fy)
@@ -205,9 +315,14 @@ def slab(code="BS", lx=4.0, ly=6.0, h=175, cover=25, grade=None, fy=None, gk=5.0
     R = DesignResult("rc-slab", code, f"RC slab {lx}×{ly} m, h = {h}",
                      inputs={"lx": lx, "ly": ly, "h": h, "gk": gk, "qk": qk, "support": support})
     R.step(f"Design load n = {n:.2f} kN/m² (gk = {gk}, qk = {qk}); d = {d:.0f} mm")
+    _grade_note(R, code, c)
     ratio = ly / lx
     res = {}
-    if ratio > 2 or continuous_spans > 1:
+    if support == "cant":
+        R.step(f"Cantilever slab (balcony/canopy), projection lx = {lx} m: M = n·lx²/2, main bars in the TOP")
+        Ms = {"top (cantilever)": n * lx ** 2 / 2}
+        V = n * lx
+    elif ratio > 2 or continuous_spans > 1:
         R.step("One-way spanning slab")
         if continuous_spans > 2 and code == "BS":
             F = n * lx
@@ -229,7 +344,7 @@ def slab(code="BS", lx=4.0, ly=6.0, h=175, cover=25, grade=None, fy=None, gk=5.0
         dd = d if k != "long span" else d - 10
         f = flexure(code, M, 1000, dd, 30, fc, fyd if code == "BS" else fy)
         req = max(f["As"], Amin)
-        sp = choose_spacing(req, smax=min(3 * dd, 300) if code == "BS" else min(3 * h, 400))
+        sp = choose_spacing(req, dias=_dias(bar_dia, (10, 12, 16, 20)), smax=min(3 * dd, 300) if code == "BS" else min(3 * h, 400))
         sp["label"] = f"{L}{sp['dia']}@{sp['s']}"
         R.step(f"{k}: M = {M:.1f} kN·m/m, As,req = {f['As']:.0f} mm²/m → {sp['label']} ({sp['As']:.0f} mm²/m)")
         R.add(f"Flexure – {k}", "3.5" if code == "BS" else "6.1", req, sp["As"], "mm²/m")
@@ -238,13 +353,22 @@ def slab(code="BS", lx=4.0, ly=6.0, h=175, cover=25, grade=None, fy=None, gk=5.0
         v = V * 1e3 / (1000 * d)
         vc = vc_bs(list(res.values())[0]["As"], 1000, d, fc, links=False)
         R.add("Shear v ≤ vc (no links)", "3.5.5", v, vc, "N/mm²")
-        basic = 20 if support == "ss" else 26
+        basic = {"ss": 20, "cant": 7}.get(support, 26)
         allow = basic * 1.4
     else:
         vr = vrdc_ec(list(res.values())[0]["As"], 1000, d, fc)
         R.add("Shear VEd ≤ VRd,c", "6.2.2", V, vr * 1000 * d / 1e3, "kN/m")
-        allow = 20 * (1.3 if support != "ss" else 1.0) * 1.3
+        allow = 20 * {"ss": 1.0, "cant": 0.4}.get(support, 1.3) * 1.3
     R.add("Span/depth", "3.4.6" if code == "BS" else "7.4.2", lx * 1000 / d, allow, "–", "approx. MF")
+    if support == "cant":
+        R.warnings.append("Cantilever slab: top bars must run back into the internal slab at least the cantilever length "
+                          "(or a full anchorage length, whichever is more); provide distribution bars and edge U-bars.")
+        if lx >= 2.0:
+            o = pt_option(code, 1000, h, lx, "cant", gk, cover, 0, fc)
+            if o:
+                R.outputs["post_tensioning"] = o
+                R.warnings.append(f"Long cantilever slab: post-tensioning (≈{o['n_strands']} strands per metre width) or a "
+                                  "deeper/back-propped slab may be needed – PT specialist to confirm.")
     R.outputs["reinforcement"] = res
     return R
 
@@ -306,7 +430,7 @@ def section_moment(code, b, h, bars, N, fc, fy):
 
 
 def column(code="BS", b=300, h=300, cover=35, link=8, grade=None, fy=None, N=1200.0, Mx=40.0, My=20.0,
-           lex=3.0, ley=3.0, braced=True, title=None) -> DesignResult:
+           lex=3.0, ley=3.0, braced=True, title=None, main_dia=None) -> DesignResult:
     """Rectangular column: Mx bends about the axis parallel to b (lever arm h), My about axis parallel to h."""
     code = standards.code(code)
     c, fy, fyd = _mat(code, grade, fy)
@@ -317,6 +441,7 @@ def column(code="BS", b=300, h=300, cover=35, link=8, grade=None, fy=None, N=120
                              "braced": braced})
     Mx, My = abs(Mx), abs(My)
     Ac = b * h
+    _grade_note(R, code, c)
     # slenderness + additional moments
     if code == "BS":
         limit = 15 if braced else 10
@@ -351,7 +476,7 @@ def column(code="BS", b=300, h=300, cover=35, link=8, grade=None, fy=None, N=120
     R.step(f"Design moments: Mx = {Mx_d:.1f} kN·m, My = {My_d:.1f} kN·m, N = {N:.0f} kN")
     best = None
     for n_b in (4, 6, 8, 10, 12, 16):
-        for dia in (12, 16, 20, 25, 32):
+        for dia in _dias(main_dia, (12, 16, 20, 25, 32)):
             As = n_b * REBAR[dia]
             if As < (0.004 * Ac if code == "BS" else max(0.1 * N * 1e3 / fyd, 0.002 * Ac)):
                 continue
@@ -401,7 +526,7 @@ def column(code="BS", b=300, h=300, cover=35, link=8, grade=None, fy=None, N=120
 
 # ============================================================================ foundations
 def pad_footing(code="BS", col_b=300, col_h=300, Gk=600.0, Qk=300.0, M=0.0, q_allow=150.0, h=None,
-                grade=None, fy=None, cover=50, ratio=1.0) -> DesignResult:
+                grade=None, fy=None, cover=50, ratio=1.0, bar_dia=None) -> DesignResult:
     code = standards.code(code)
     c, fy, fyd = _mat(code, grade, fy)
     fc = c["fcu"] if code == "BS" else c["fck"]
@@ -410,6 +535,7 @@ def pad_footing(code="BS", col_b=300, col_h=300, Gk=600.0, Qk=300.0, M=0.0, q_al
     Nu = (1.4 * Gk + 1.6 * Qk) if code == "BS" else (1.35 * Gk + 1.5 * Qk)
     R = DesignResult("pad-footing", code, f"Pad footing under {col_b}×{col_h} column",
                      inputs={"Gk": Gk, "Qk": Qk, "M": M, "q_allow": q_allow, "grade": grade})
+    _grade_note(R, code, c)
     A = 1.1 * Ns / q_allow
     B = math.sqrt(A / ratio)
     B = math.ceil(B * 1000 / 50) * 50
@@ -468,7 +594,7 @@ def pad_footing(code="BS", col_b=300, col_h=300, Gk=600.0, Qk=300.0, M=0.0, q_al
     Amin = 0.0013 * B * hh
     req = max(f["As"], Amin)
     per_m = req / (B / 1000)
-    sp = choose_spacing(per_m, dias=(12, 16, 20, 25), smax=250)
+    sp = choose_spacing(per_m, dias=_dias(bar_dia, (12, 16, 20, 25)), smax=250)
     sp["label"] = f"{L}{sp['dia']}@{sp['s']} B.W."
     nbar = math.ceil(B / sp["s"]) + 1
     R.step(f"As,req = {f['As']:.0f} mm² (min {Amin:.0f}) → {sp['label']} bottom both ways ({nbar} bars each way)")
@@ -488,7 +614,7 @@ def pad_footing(code="BS", col_b=300, col_h=300, Gk=600.0, Qk=300.0, M=0.0, q_al
 
 
 def strip_footing(code="BS", wall_t=225, Gk=60.0, Qk=20.0, q_allow=100.0, grade="C25/30", fy=None,
-                  cover=50, h=None) -> DesignResult:
+                  cover=50, h=None, bar_dia=None) -> DesignResult:
     code = standards.code(code)
     c, fy, fyd = _mat(code, grade, fy)
     fc = c["fcu"] if code == "BS" else c["fck"]
@@ -503,9 +629,10 @@ def strip_footing(code="BS", wall_t=225, Gk=60.0, Qk=20.0, q_allow=100.0, grade=
     M = qu * a * a / 2
     f = flexure(code, M, 1000, d, 50, fc, fyd if code == "BS" else fy)
     req = max(f["As"], 0.0013 * 1000 * hh)
-    sp = choose_spacing(req, dias=(10, 12, 16), smax=250)
+    sp = choose_spacing(req, dias=_dias(bar_dia, (10, 12, 16)), smax=250)
     R = DesignResult("strip-footing", code, f"Strip footing under {wall_t} mm wall",
                      inputs={"Gk": Gk, "Qk": Qk, "q_allow": q_allow, "wall_t": wall_t})
+    _grade_note(R, code, c)
     R.step(f"Width B = {B} mm, thickness h = {hh} mm; qu = {qu:.1f} kN/m², M = {M:.1f} kN·m/m")
     R.add("Bearing (SLS)", "BS 8004" if code == "BS" else "EN 1997-1", 1.1 * Ns / (B / 1000), q_allow, "kN/m²")
     R.add("Transverse flexure", "3.11" if code == "BS" else "9.8", req, sp["As"], "mm²/m")

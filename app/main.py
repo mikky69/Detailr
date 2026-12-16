@@ -18,12 +18,12 @@ from fastapi import FastAPI, File, HTTPException, UploadFile, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from detailr import standards, dxf_engine, sheet, converters, __version__
+from detailr import standards, dxf_engine, sheet, converters, review as drev, __version__
 from detailr.titleblock import TitleInfo, SHEETS
 from detailr.sections import steel as steel_lib
 from detailr.analysis import frame, templates, design_link, dxf_import
 from detailr.design import steel as sd, rc, timber, composite
-from detailr.beme import takeoff as bt, bills
+from detailr.beme import takeoff as bt, bills, document as bdoc
 from detailr.reports import pdf as rpdf, xlsx as rxlsx
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -156,37 +156,174 @@ async def dxf_upload(file: UploadFile = File(...)):
     return {"file_id": _store(data, file.filename or "drawing.dxf"), "name": file.filename}
 
 
+def _scale_prims(prims, k):
+    for p in prims:
+        if "pts" in p:
+            p["pts"] = [[x * k, y * k] for x, y in p["pts"]]
+        if p["t"] == "circle":
+            p["c"] = [p["c"][0] * k, p["c"][1] * k]; p["r"] *= k
+        if p["t"] == "text":
+            p["p"] = [p["p"][0] * k, p["p"][1] * k]; p["h"] *= k
+        if p.get("w"):
+            p["w"] *= k
+
+
+def _prepare_sheet(dxf_bytes, body, code, meta=None):
+    """Read → (Prota-style sheets: find true scale) → redraw bend radii → engineering review."""
+    from detailr import prota
+    s = dxf_engine.read_summary(dxf_bytes, layer_roles=body.get("layer_roles") or {})
+    pa = None
+    if sum(1 for p in s["prims"] if p["t"] == "text" and prota.parse_callup(p["s"])) >= 3:
+        pdf_unscaled = bool(meta and meta.get("source") == "pdf" and not meta.get("scale_detected") and not body.get("pdf_scale"))
+        pa = prota.analyse_page(s["prims"], 1)
+        if pdf_unscaled and pa.get("scale") and pa.get("scale_support", 0) >= 5:
+            k = pa["scale"]
+            _scale_prims(s["prims"], k)
+            for b in pa["bars"]:
+                b["pos"] = [b["pos"][0] * k, b["pos"][1] * k]
+            for z in pa.get("zone_mismatch", []):
+                z["pos"] = [z["pos"][0] * k, z["pos"][1] * k]
+            s["extents"] = dxf_engine.extents(s["prims"])
+            s["marks"] = dxf_engine.find_bar_marks(s["prims"])
+            s["true_scale_from_drawing"] = round(k, 1)
+            s["_k"] = k
+        s["prota"] = {"kind": pa["kind"], "scale": pa.get("scale"), "bars": len(pa["bars"])}
+        # Prota call-ups carry no bar marks: build the schedule from the call-ups instead
+        s["marks"] = []
+        agg = {}
+        for b in pa["bars"]:
+            key = (b.get("tag") or "", b["text"], b["dia"], b["length"])
+            r = agg.setdefault(key, {"member": b.get("tag") or pa["kind"].title(), "mark": b["text"], "type": b["grade"],
+                                     "dia": b["dia"], "n_members": 1, "n_each": 0, "length": b["length"], "shape": "",
+                                     "A": b["length"], "B": 0, "C": 0, "D": 0, "E": 0})
+            r["n_each"] += b["n"]
+        s["bbs"] = [dxf_engine.finish_bbs_row(r) for r in agg.values()]
+        s["issues"] = []
+    hidden = set(body.get("hidden_layers") or [])
+    lc = body.get("layer_colors") or {}
+    if lc:
+        for p in s["prims"]:
+            if p.get("layer") in lc:
+                p["hex"] = lc[p["layer"]]
+    if hidden:
+        s["prims"] = [p for p in s["prims"] if p["layer"] not in hidden]
+    opts = body.get("options", body)
+    if pa:   # Prota sheets: bends are already drawn and red lines are dimensions
+        for p in s["prims"]:
+            if p.get("role") == "rebar":
+                p["role"] = "dim"
+    n = dxf_engine.apply_bend_radii(s["prims"], code, float(opts.get("bar_dia", 16))) if (opts.get("fillet", True) and not pa) else 0
+    s["filleted"] = n
+    s["review"] = drev.run(s, code, fix=opts.get("autofix", True), filleted=n, prota_page=pa)
+    return s
+
+
 @app.post("/api/dxf/preview")
 def dxf_preview(body: dict = Body(...)):
+    code = standards.code(body.get("code", "BS"))
     data, meta = _load(body=body)
-    roles = body.get("layer_roles") or {}
-    s = dxf_engine.read_summary(data, layer_roles=roles)
+    s = _prepare_sheet(data, body, code, meta)
     s["source"] = meta
-    if body.get("fillet", True):
-        n = dxf_engine.apply_bend_radii(s["prims"], standards.code(body.get("code", "BS")), float(body.get("bar_dia", 16)))
-        s["filleted"] = n
     s["prims"] = _slim(s["prims"])
     return s
 
 
 @app.post("/api/dxf/export")
 def dxf_export(body: dict = Body(...)):
-    data = _get(body=body)
+    code = standards.code(body.get("code", "BS"))
     opts = body.get("options", {})
-    info = TitleInfo.from_dict({**body.get("title", {}), "standard": standards.code(body.get("code", "BS"))})
-    s = dxf_engine.read_summary(data, layer_roles=body.get("layer_roles") or {})
-    hidden = set(body.get("hidden_layers") or [])
-    if hidden:
-        s["prims"] = [p for p in s["prims"] if p["layer"] not in hidden]
+    info = TitleInfo.from_dict({**body.get("title", {}), "standard": code})
+    scale = opts.get("scale")
+    scale = float(scale) if scale not in (None, "", "auto") else None
+    raw = _raw(body.get("file_id"), body)
+    kw = dict(sheet=opts.get("sheet", "A1"), mono=opts.get("mono", True), fit_text=opts.get("fit_text", True),
+              fillet_bars=False, overall_dims=opts.get("dims", True), review_marks=opts.get("issues", True))
+    if converters.sniff(raw) == "pdf" and opts.get("keep_original", True):
+        pages = converters.pdf_document(raw, scales=body.get("scales"))
+        want = None if opts.get("all_pages") else {int(body.get("pdf_page") or 1)}
+        page_issues, comments, rows = {}, [], []
+        for pg in pages:
+            if not pg.get("dxf") or (want and pg["page"] not in want):
+                continue
+            s = _prepare_sheet(pg["dxf"], body, code, {"source": "pdf", "scale_detected": pg.get("scale_detected")})
+            kk = (pg.get("scale") or 1) * s.get("_k", 1)
+            its = []
+            for it in s["review"]["issues"]:
+                it = {**it, "page_tag": f"S{pg['page']}-", "label": f"{pg['page']}.{it['n']}"}
+                if it.get("pos"):
+                    it["paper"] = [it["pos"][0] / kk, it["pos"][1] / kk]
+                its.append(it)
+            page_issues[pg["page"]] = its
+            comments += its
+            for r in s["bbs"]:
+                rows.append({**r, "member": f"S{pg['page']} {r.get('member', '')}"[:22]})
+        # multiply base/column details by how often each type appears on the layout plans
+        from detailr import prota as _pr
+        tagc = {}
+        for pg in pages:
+            if not pg.get("dxf"):
+                continue
+            cnt = {}
+            for t in pg.get("text", []):
+                m = _pr.RE_TAG.match(t.strip().upper().replace(" ", ""))
+                if m:
+                    k2 = f"{m.group(1)}-{m.group(2)}"
+                    cnt[k2] = cnt.get(k2, 0) + 1
+            for k2, v in cnt.items():
+                if v > 1:
+                    tagc[k2] = max(tagc.get(k2, 0), v)
+        for r in rows:
+            tg = r["member"].split(" ", 1)[-1]
+            if tg in tagc:
+                r["n_members"] = tagc[tg]
+                dxf_engine.finish_bbs_row(r)
+        from pypdf import PdfReader, PdfWriter
+        stamped = sheet.overlay_review(raw, page_issues)
+        out = PdfWriter()
+        rd = PdfReader(io.BytesIO(stamped))
+        for i, p in enumerate(rd.pages, 1):
+            if not want or i in want:
+                out.add_page(p)
+        t = TitleInfo.from_dict({**info.__dict__}); t.drawing = (info.drawing or "Drawing set") + " – engineering review"
+        out.append(PdfReader(io.BytesIO(sheet.summary_pdf(t, rows if opts.get("bbs", True) else [], comments,
+                                                          opts.get("sheet", "A3")))))
+        buf = io.BytesIO(); out.write(buf)
+        return _pdf(buf.getvalue(), f"{info.sheet_no or 'drawings'}-reviewed.pdf")
+    if opts.get("all_pages") and converters.sniff(raw) == "pdf":
+        from pypdf import PdfWriter, PdfReader
+        from detailr.beme.document import _title_candidates
+        pages = converters.pdf_document(raw, scales=body.get("scales"))
+        out = PdfWriter()
+        all_rows, all_comments = [], []
+        for pg in pages:
+            if not pg.get("dxf"):
+                continue
+            s = _prepare_sheet(pg["dxf"], body, code, {"source": "pdf", "scale_detected": pg.get("scale_detected")})
+            titles = _title_candidates(pg.get("text_items", []))
+            t = TitleInfo.from_dict({**info.__dict__})
+            t.drawing = (titles[0].title() if titles else f"Sheet {pg['page']}")
+            t.sheet_no = f"{info.sheet_no}-{pg['page']:02d}"
+            t.notes = []
+            pdf = sheet.compose_pdf(s, t, scale=None, include_bbs=False, review=s["review"]["issues"], filleted=s["filleted"], **kw)
+            out.append(PdfReader(io.BytesIO(pdf)))
+            for r in s["bbs"]:
+                all_rows.append(dxf_engine.finish_bbs_row({**r, "member": t.drawing[:30]}))
+            for it in s["review"]["issues"]:
+                all_comments.append({**it, "page_tag": f"P{pg['page']}-"})
+        if opts.get("bbs", True) or all_comments:
+            t = TitleInfo.from_dict({**info.__dict__}); t.drawing = info.drawing or "Drawing set"
+            out.append(PdfReader(io.BytesIO(sheet.summary_pdf(t, all_rows if opts.get("bbs", True) else [], all_comments,
+                                                              opts.get("sheet", "A1")))))
+        buf = io.BytesIO(); out.write(buf)
+        return _pdf(buf.getvalue(), f"{info.sheet_no or 'drawings'}.pdf")
+    data, meta = _load(body=body)
+    s = _prepare_sheet(data, body, code, meta)
     rows = body.get("bbs")
     if rows is not None:
         rows = [dxf_engine.finish_bbs_row({**r, "recalc": r.get("recalc", False)}) for r in rows]
-    scale = opts.get("scale")
-    pdf = sheet.compose_pdf(s, info, scale=float(scale) if scale not in (None, "", "auto") else None,
-                            sheet=opts.get("sheet", "A1"), mono=opts.get("mono", True), fit_text=opts.get("fit_text", True),
-                            fillet_bars=opts.get("fillet", True), overall_dims=opts.get("dims", True),
-                            include_bbs=opts.get("bbs", True), bbs_rows=rows, issues=s["issues"] if opts.get("issues", True) else [],
-                            default_bar_dia=float(opts.get("bar_dia", 16)))
+    pdf = sheet.compose_pdf(s, info, scale=scale, include_bbs=opts.get("bbs", True), bbs_rows=rows,
+                            review=s["review"]["issues"] if opts.get("issues", True) else None, filleted=s["filleted"],
+                            default_bar_dia=float(opts.get("bar_dia", 16)), **kw)
     return _pdf(pdf, f"{info.sheet_no or 'drawing'}.pdf")
 
 
@@ -301,6 +438,33 @@ def beme_takeoff(body: dict = Body(...)):
     q, prims = _beme_q(q)
     q["opening_list"] = openings
     return {"quantities": q, "prims": _slim(prims, 30000)}
+
+
+@app.post("/api/beme/document")
+def beme_document(body: dict = Body(...)):
+    """Whole drawing set: classify pages, measure the plan, collect reinforcement without double counting."""
+    raw = _raw(body.get("file_id"), body)
+    if converters.sniff(raw) == "dwg":
+        raise HTTPException(415, "DWG must be converted in the browser first – please reload the page and drop the file again.")
+    from detailr.beme import prota_set
+    pages = bdoc.pages_from_upload(raw)
+    ov = {str(k): dict(v) for k, v in (body.get("overrides") or {}).items()}
+    scales = body.get("scales") or {}
+    sample = [dxf_engine.extract(dxf_engine.load(p["dxf"]))["prims"] for p in pages[:14] if p.get("dxf")]
+    if prota_set.is_prota_style(sample):
+        for k, v in scales.items():
+            if v:
+                ov.setdefault(str(k), {})["scale"] = float(v)
+    elif scales:
+        pages = bdoc.pages_from_upload(raw, scales=scales)
+    r = bdoc.analyse(pages, overrides=ov, defaults=body.get("defaults"))
+    q = r.get("quantities")
+    prims = []
+    if q:
+        prims = _slim(q.pop("prims", []), 30000)
+    r["prims"] = prims
+    r["page_count"] = len(pages)
+    return r
 
 
 @app.post("/api/beme/manual")

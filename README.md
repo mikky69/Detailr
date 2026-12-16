@@ -14,6 +14,14 @@ Structural detailing, analysis, member design and BEME in one web app – Britis
 * **DWG** – converted to DXF *in the user's browser* with LibreDWG compiled to WebAssembly (`app/static/vendor/libredwg`, GPL-3.0). Works for most AutoCAD versions; if a file fails, save it as DXF or an older DWG version.
 * **PDF** – vector PDFs (plotted from CAD) are rebuilt as true-size line work using the drawing scale, read automatically from "1:50"-style text or entered by the user; choose the page for multi-page sets. Scanned PDFs (images) can't be measured. PDFs carry no blocks, so door/window counts in BEME are entered in the Take-off panel.
 
+## Drawing sets (multi-page PDFs)
+**BEME** reads the whole set at once. Every page is classified (cover, notes, floor plan, roof plan, elevation, foundation / column / beam / slab / stair details, bar-bending schedule). Covers and notes are skipped. Walls, roof and finishes are measured from the floor plan only (the sheet border and title block are ignored). Reinforcement comes from bar-bending-schedule tables first, then from bar labels on the detail sheets, multiplied by "(8 NO.)" and "B.W.". A bar that is already in a schedule, or the same bar shown on two sheets, is counted once, and each merge is listed. Member schedules such as `PAD FOOTING F1 1200 x 1200 x 450 (8 NO.)` and `COLUMN C1 230 x 230 (8 NO.)` give concrete, formwork and excavation. Everything stays editable: tick pages in or out, change a page type, fix a length or count, and the BEME updates.
+
+**Detailing** runs an engineering review on every sheet.
+* **Auto-fixes:** removes duplicate and zero-length line work, separates overlapping labels and redraws bars with the code bend radii.
+* **Checks:** bar sizes, a mark used for two diameters or spacings, link spacing (beams 0.75d; columns 12Ø for BS or 20Ø/400 for EC), link Ø ≥ main Ø/4, tight spacing, bars over 12 m stock length, cover notes, hand-overwritten dimension text, unlabelled bars and gaps in the mark numbering.
+* **On the PDF:** problems get numbered revision clouds, and a comments sheet lists each one with its clause. Tick "Export every page" to clean up a whole PDF set in one go, with one combined bar schedule.
+
 ## Editing
 Analysis canvas: **Undo / Redo / Delete** buttons, `Ctrl+Z`, `Ctrl+Y` (or `Ctrl+Shift+Z`), `Delete`/`Backspace` removes the selected node or member, `Esc` clears the selection. BBS rows have a ✕ delete button.
 

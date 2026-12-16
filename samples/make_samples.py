@@ -50,9 +50,6 @@ def beam_detail(path):
     for x in (sx + 60, sx + 150, sx + 240):
         m.add_circle((x, H - 58), 8, dxfattribs={"layer": "S-REIN"})
     m.add_text("SECTION A-A", dxfattribs={"layer": "S-TEXT", "height": 120, "insert": (sx - 100, -400)})
-    # bad marks for the validator
-    m.add_text("Y50-08-150", dxfattribs={"layer": "S-TEXT", "height": 80, "insert": (sx, -700)})
-    m.add_text("Y10-03-200", dxfattribs={"layer": "S-TEXT", "height": 80, "insert": (sx, -850)})
     doc.saveas(path)
 
 
@@ -127,9 +124,110 @@ def frame_lines(path):
     doc.saveas(path)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and "--set" not in sys.argv:
     out = sys.argv[1] if len(sys.argv) > 1 else HERE
     beam_detail(os.path.join(out, "beam_detail.dxf"))
     house_plan(os.path.join(out, "house_plan.dxf"))
     frame_lines(os.path.join(out, "frame_3d.dxf"))
     print("samples written to", out)
+
+
+# ----------------------------------------------------------------------------- drawing set (multi-page PDF)
+def _footing_detail(path):
+    doc = ezdxf.new("R2010"); doc.header["$INSUNITS"] = 4
+    for n, c in [("S-CONC", 7), ("S-REIN", 1), ("S-TEXT", 3)]:
+        doc.layers.add(n, color=c)
+    m = doc.modelspace()
+    # plan of pad 1200x1200 + section
+    m.add_lwpolyline([(0, 0), (1200, 0), (1200, 1200), (0, 1200)], close=True, dxfattribs={"layer": "S-CONC"})
+    m.add_lwpolyline([(485, 485), (715, 485), (715, 715), (485, 715)], close=True, dxfattribs={"layer": "S-CONC"})
+    for i in range(9):
+        x = 75 + i * 131
+        m.add_line((x, 60), (x, 1140), dxfattribs={"layer": "S-REIN"})
+        m.add_line((60, x), (1140, x), dxfattribs={"layer": "S-REIN"})
+    m.add_text("9Y12-05-150 B.W.", dxfattribs={"layer": "S-TEXT", "height": 60, "insert": (0, -150)})
+    m.add_text("PAD FOOTING F1 1200 x 1200 x 450 (8 NO.)", dxfattribs={"layer": "S-TEXT", "height": 80, "insert": (0, -350)})
+    sx = 1800
+    m.add_lwpolyline([(sx, 0), (sx + 1200, 0), (sx + 1200, 450), (sx, 450)], close=True, dxfattribs={"layer": "S-CONC"})
+    m.add_lwpolyline([(sx + 485, 450), (sx + 715, 450), (sx + 715, 1400), (sx + 485, 1400)], close=True, dxfattribs={"layer": "S-CONC"})
+    m.add_lwpolyline([(sx + 60, 300), (sx + 60, 60), (sx + 1140, 60), (sx + 1140, 300)], dxfattribs={"layer": "S-REIN", "const_width": 12})
+    m.add_lwpolyline([(sx + 540, 1400), (sx + 540, 80), (sx + 300, 80)], dxfattribs={"layer": "S-REIN", "const_width": 16})
+    m.add_text("4Y16-06 STARTERS", dxfattribs={"layer": "S-TEXT", "height": 60, "insert": (sx + 760, 900)})
+    m.add_text("COVER 30", dxfattribs={"layer": "S-TEXT", "height": 50, "insert": (sx + 760, 120)})
+    doc.saveas(path)
+
+
+def _column_detail(path):
+    doc = ezdxf.new("R2010"); doc.header["$INSUNITS"] = 4
+    for n, c in [("S-CONC", 7), ("S-REIN", 1), ("S-TEXT", 3)]:
+        doc.layers.add(n, color=c)
+    m = doc.modelspace()
+    m.add_lwpolyline([(0, 0), (230, 0), (230, 3000), (0, 3000)], close=True, dxfattribs={"layer": "S-CONC"})
+    m.add_lwpolyline([(45, 0), (45, 3000)], dxfattribs={"layer": "S-REIN", "const_width": 16})
+    m.add_lwpolyline([(185, 0), (185, 3000)], dxfattribs={"layer": "S-REIN", "const_width": 16})
+    for i in range(15):
+        m.add_line((35, 100 + i * 200), (195, 100 + i * 200), dxfattribs={"layer": "S-REIN"})
+    m.add_text("4Y16-06", dxfattribs={"layer": "S-TEXT", "height": 60, "insert": (300, 2000)})
+    m.add_text("15Y8-07-350", dxfattribs={"layer": "S-TEXT", "height": 60, "insert": (300, 1500)})
+    m.add_text("COLUMN C1 230 x 230 (8 NO.)", dxfattribs={"layer": "S-TEXT", "height": 80, "insert": (0, -300)})
+    sx = 900
+    m.add_lwpolyline([(sx, 0), (sx + 230, 0), (sx + 230, 230), (sx, 230)], close=True, dxfattribs={"layer": "S-CONC"})
+    m.add_lwpolyline([(sx + 35, 35), (sx + 195, 35), (sx + 195, 195), (sx + 35, 195)], close=True, dxfattribs={"layer": "S-REIN"})
+    for x, y in [(45, 45), (185, 45), (45, 185), (185, 185)]:
+        m.add_circle((sx + x, y), 8, dxfattribs={"layer": "S-REIN"})
+    m.add_text("SECTION", dxfattribs={"layer": "S-TEXT", "height": 60, "insert": (sx, -150)})
+    doc.saveas(path)
+
+
+def drawing_set(path):
+    """Cover + notes + plan + foundation + column + beam details + BBS → one PDF (for BEME / detailing tests)."""
+    import io as _io, tempfile
+    sys.path.insert(0, os.path.dirname(HERE))
+    from pypdf import PdfWriter, PdfReader
+    from reportlab.pdfgen import canvas as _c
+    from reportlab.lib.units import mm
+    from detailr import dxf_engine, sheet
+    from detailr.titleblock import TitleInfo
+    tmp = tempfile.mkdtemp()
+    w = PdfWriter()
+    # cover
+    b = _io.BytesIO(); c = _c.Canvas(b, pagesize=(594 * mm, 420 * mm))
+    c.setLineWidth(2); c.rect(20 * mm, 10 * mm, 564 * mm, 400 * mm)
+    c.setFont("Helvetica-Bold", 40); c.drawCentredString(297 * mm, 300 * mm, "PROPOSED BUNGALOW")
+    c.setFont("Helvetica", 20); c.drawCentredString(297 * mm, 270 * mm, "ARCHITECTURAL AND STRUCTURAL DRAWINGS")
+    c.setFont("Helvetica-Bold", 14); c.drawString(200 * mm, 200 * mm, "DRAWING LIST")
+    for i, t in enumerate(["A-01 GROUND FLOOR PLAN", "S-01 FOUNDATION DETAILS", "S-02 COLUMN DETAILS", "S-03 BEAM DETAILS", "S-04 BAR BENDING SCHEDULE"]):
+        c.setFont("Helvetica", 12); c.drawString(200 * mm, (185 - i * 10) * mm, t)
+    c.drawString(200 * mm, 80 * mm, "CLIENT: VITA NOVA GROUP")
+    c.showPage(); c.save(); w.append(PdfReader(_io.BytesIO(b.getvalue())))
+    # notes
+    b = _io.BytesIO(); c = _c.Canvas(b, pagesize=(594 * mm, 420 * mm))
+    c.rect(20 * mm, 10 * mm, 564 * mm, 400 * mm); c.setFont("Helvetica-Bold", 16); c.drawString(40 * mm, 380 * mm, "GENERAL NOTES")
+    c.setFont("Helvetica", 11)
+    notes = ["All dimensions in millimetres unless otherwise stated.", "Concrete grade C25 (1:2:4) for all structural members.",
+             "Reinforcement: high yield Y bars fy = 460 N/mm2, mild steel R bars fy = 250 N/mm2.",
+             "Cover to reinforcement: foundations 50 mm, columns and beams 25 mm, slabs 20 mm.",
+             "Laps shall be 40 x bar diameter unless otherwise noted.", "Do not scale drawings.",
+             "Blockwork: 225 mm external, 150 mm internal sandcrete blocks.", "Contractor to verify all dimensions on site."] * 3
+    for i, t in enumerate(notes):
+        c.drawString(40 * mm, (365 - i * 7) * mm, f"{i+1}. {t}")
+    c.showPage(); c.save(); w.append(PdfReader(_io.BytesIO(b.getvalue())))
+    # drawings
+    _footing_detail(os.path.join(tmp, "f.dxf")); _column_detail(os.path.join(tmp, "c.dxf"))
+    items = [("house_plan.dxf", "GROUND FLOOR PLAN", "A-01", False),
+             (os.path.join(tmp, "f.dxf"), "FOUNDATION DETAILS", "S-01", False),
+             (os.path.join(tmp, "c.dxf"), "COLUMN DETAILS", "S-02", False),
+             ("beam_detail.dxf", "BEAM B1 DETAILS (2 NO.)", "S-03", True)]
+    for src, title, no, bbs in items:
+        p = src if os.path.isabs(src) else os.path.join(HERE, src)
+        data = dxf_engine.read_summary(p)
+        pdf = sheet.compose_pdf(data, TitleInfo(project="PROPOSED BUNGALOW", drawing=title, sheet_no=no, standard="BS"),
+                                sheet="A2", include_bbs=bbs, bbs_rows=data["bbs"] if bbs else None, issues=[], fillet_bars=False, mono=False)
+        w.append(PdfReader(_io.BytesIO(pdf)))
+    with open(path, "wb") as f:
+        w.write(f)
+
+
+if __name__ == "__main__" and "--set" in sys.argv:
+    drawing_set(os.path.join(HERE, "drawing_set.pdf"))
+    print("drawing_set.pdf written")

@@ -4,6 +4,8 @@ const steelOpts = (fams) => () => fams.flatMap((f) => (state.meta.steel[f] || []
 const conc = () => state.meta.concrete_grades.map((g) => [g, state.code === "BS" ? `${g} (fcu ${g.split("/")[1]})` : g]);
 const tgr = () => state.meta.timber_grades;
 const defConc = () => (state.code === "BS" ? "C25/30" : "C30/37");
+// bar size picker: blank = let the design choose
+const barOpts = (sizes = [10, 12, 16, 20, 25, 32]) => () => [["", "Auto (design chooses)"], ...sizes.map((d) => [String(d), `${state.code === "BS" ? "Y" : "H"}${d}`])];
 const num = (k, label, def, unit, step) => ({ k, label, def, unit, type: "num", step });
 const sel = (k, label, opts, def, extra = {}) => ({ k, label, type: "sel", opts, def, ...extra });
 
@@ -45,21 +47,30 @@ const ELEMENTS = [
     { id: "rc-beam", icon: "▬", name: "Beam", fields: [
       num("b", "Width b", 300, "mm"), num("h", "Depth h", 600, "mm"), num("cover", "Cover", 30, "mm"), num("link", "Link Ø", 10, "mm"), sel("grade", "Concrete", conc, defConc),
       num("fy", "Steel fy (blank = code default)", null, "N/mm²"), num("M_sag", "Sagging moment", 200, "kN·m"), num("M_hog", "Hogging moment", 0, "kN·m"), num("V", "Shear force", 150, "kN"),
-      num("span", "Span", 6, "m"), sel("support", "Support condition", [["ss", "Simply supported"], ["cont", "Continuous (end span)"], ["int", "Interior span"], ["cant", "Cantilever"]], "ss"),
+      num("span", "Span (cantilever: projection)", 6, "m"), sel("support", "Support condition", [["ss", "Simply supported"], ["cont", "Continuous (end span)"], ["int", "Interior span"], ["cant", "Cantilever"]], "ss"),
+      sel("bot_dia", "Bottom bar size", barOpts(), ""), sel("top_dia", "Top bar size", barOpts(), ""),
+      { type: "title", label: "Loads (optional – if given, M and V are worked out for you)" },
+      num("gk", "Dead UDL gk incl. self-weight", null, "kN/m"), num("qk", "Imposed UDL qk", null, "kN/m"),
+      num("Pg", "Dead point load (mid-span / cantilever tip)", null, "kN"), num("Pq", "Imposed point load", null, "kN"),
+      { k: "pt", label: "Show post-tensioning option", type: "bool", def: false },
       num("bf", "Flange width (T-beam, optional)", null, "mm"), num("hf", "Flange depth", null, "mm")], sketch: "beam" },
     { id: "rc-slab", icon: "▤", name: "Slab", fields: [
       num("lx", "Short span lx", 4, "m"), num("ly", "Long span ly", 6, "m"), num("h", "Thickness", 175, "mm"), num("cover", "Cover", 25, "mm"), sel("grade", "Concrete", conc, defConc),
-      num("gk", "Dead load gk (incl. self-weight)", 5.0, "kN/m²"), num("qk", "Imposed qk", 2.5, "kN/m²"), sel("support", "Edges", [["ss", "Simply supported"], ["cont", "Continuous"]], "ss"), num("continuous_spans", "No. of continuous spans (one-way)", 1)] },
+      num("gk", "Dead load gk (incl. self-weight)", 5.0, "kN/m²"), num("qk", "Imposed qk", 2.5, "kN/m²"), sel("support", "Edges", [["ss", "Simply supported"], ["cont", "Continuous"], ["cant", "Cantilever (balcony / canopy)"]], "ss"), num("continuous_spans", "No. of continuous spans (one-way)", 1),
+      sel("bar_dia", "Main bar size", barOpts([10, 12, 16, 20]), "")] },
     { id: "rc-column", icon: "▮", name: "Column", fields: [
       num("b", "Width b", 300, "mm"), num("h", "Depth h", 300, "mm"), num("cover", "Cover", 35, "mm"), num("link", "Link Ø", 8, "mm"), sel("grade", "Concrete", conc, defConc),
       num("N", "Axial load", 1200, "kN"), num("Mx", "Moment about x (lever h)", 40, "kN·m"), num("My", "Moment about y (lever b)", 20, "kN·m"),
-      num("lex", "Effective length lex", 3.0, "m"), num("ley", "Effective length ley", 3.0, "m"), { k: "braced", label: "Braced column", type: "bool", def: true }], sketch: "column" },
+      num("lex", "Effective length lex", 3.0, "m"), num("ley", "Effective length ley", 3.0, "m"), { k: "braced", label: "Braced column", type: "bool", def: true },
+      sel("main_dia", "Main bar size", barOpts([12, 16, 20, 25, 32]), "")], sketch: "column" },
     { id: "pad-footing", icon: "▣", name: "Pad footing", fields: [
       num("col_b", "Column b", 300, "mm"), num("col_h", "Column h", 300, "mm"), num("Gk", "Dead load Gk", 600, "kN"), num("Qk", "Imposed load Qk", 300, "kN"), num("M", "Moment (service)", 0, "kN·m"),
-      num("q_allow", "Allowable bearing pressure", 150, "kN/m²"), num("h", "Depth (blank = auto)", null, "mm"), sel("grade", "Concrete", conc, defConc), num("cover", "Cover", 50, "mm"), num("ratio", "Length/width ratio", 1.0)], sketch: "pad" },
+      num("q_allow", "Allowable bearing pressure", 150, "kN/m²"), num("h", "Depth (blank = auto)", null, "mm"), sel("grade", "Concrete", conc, defConc), num("cover", "Cover", 50, "mm"), num("ratio", "Length/width ratio", 1.0),
+      sel("bar_dia", "Bar size", barOpts([12, 16, 20, 25]), "")], sketch: "pad" },
     { id: "strip-footing", icon: "═", name: "Strip footing", fields: [
       num("wall_t", "Wall thickness", 225, "mm"), num("Gk", "Dead load Gk", 60, "kN/m"), num("Qk", "Imposed load Qk", 20, "kN/m"), num("q_allow", "Allowable bearing", 100, "kN/m²"),
-      sel("grade", "Concrete", conc, "C25/30"), num("cover", "Cover", 50, "mm"), num("h", "Thickness (blank = auto)", null, "mm")] },
+      sel("grade", "Concrete", conc, "C25/30"), num("cover", "Cover", 50, "mm"), num("h", "Thickness (blank = auto)", null, "mm"),
+      sel("bar_dia", "Bar size", barOpts([10, 12, 16]), "")] },
     { id: "foundation-advisor", icon: "?", name: "Foundation type advisor", fields: [
       num("N_col_kN", "Typical column load (service)", 800, "kN"), num("q_allow", "Allowable bearing pressure", 150, "kN/m²"), num("grid_x", "Column grid X", 5, "m"), num("grid_y", "Column grid Y", 5, "m"), num("n_cols", "Number of columns", 12)] },
   ] },
@@ -142,7 +153,14 @@ function render(r) {
     host.innerHTML = `<div class="res-head"><h2>${esc(r.recommendation)}</h2></div><div class="card">${esc(r.reason)}<br><span class="muted">Pad side ≈ ${fmt(r.pad_side_m)} m · plan coverage ${fmt(r.coverage * 100, 0)}%</span></div>`;
     return;
   }
-  const outputs = Object.entries(r.outputs || {}).map(([k, v]) => {
+  const pt = (r.outputs || {}).post_tensioning;
+  const ptCard = pt ? `<div class="card" style="border-color:#b9d3f5;background:#f5f9ff"><h4>Post-tensioning option (preliminary)</h4>
+    <div style="font-size:15px"><b>${pt.n_strands} × 15.2 mm strands</b> · P<sub>eff</sub> ≈ ${fmt(pt.P_req_kN, 0)} kN required</div>
+    <div class="small" style="margin-top:4px">Balancing ${fmt(pt.w_balanced_kNm, 2)} kN/m with drape e = ${pt.e_mm} mm ·
+      ${fmt(pt.P_eff_per_strand_kN, 0)} kN effective per strand (after ~20 % losses) · mean precompression ${fmt(pt.precompression_Nmm2, 2)} N/mm²</div>
+    ${(pt.notes || []).map((n) => `<div class="small" style="color:#8a5a00;margin-top:3px">• ${esc(n)}</div>`).join("")}
+    <div class="small muted" style="margin-top:4px">The rebars above remain as the bonded / ULS steel. Final PT design by a PT specialist.</div></div>` : "";
+  const outputs = Object.entries(r.outputs || {}).filter(([k]) => k !== "post_tensioning").map(([k, v]) => {
     let txt = v;
     if (v && typeof v === "object") txt = Object.entries(v).map(([a, b]) => `<b>${esc(a)}</b>: ${esc(b && typeof b === "object" ? (b.label ?? JSON.stringify(b)) : (typeof b === "number" ? fmt(b, b % 1 ? 2 : 0) : b))}`).join("<br>");
     else if (typeof v === "number") txt = fmt(v, v % 1 ? 2 : 0);
@@ -165,6 +183,7 @@ function render(r) {
       <div>
         ${sketch(r) ? `<div class="card"><h4>Section</h4><div class="sketch">${sketch(r)}</div></div>` : ""}
         ${outputs ? `<div class="card"><h4>Result / detailing</h4>${outputs}</div>` : ""}
+        ${ptCard}
       </div>
     </div>
     <div class="card"><h4>Calculation</h4><div class="steps">${r.steps.map(esc).join("\n")}</div></div>`;

@@ -66,7 +66,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--blue); box-shado
 .drop b { color: var(--text); display: block; margin-bottom: 4px; }
 .muted { color: var(--muted); }
 .small { font-size: 11.5px; }
-.pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; }
+.pill { white-space: nowrap; display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; }
 .pill.ok { background: #e3f4ea; color: var(--ok); }
 .pill.bad { background: #fde8e8; color: var(--bad); }
 .pill.warn { background: #fff3d6; color: #9a6a00; }
@@ -121,7 +121,7 @@ canvas.view2d { width: 100%; height: 100%; display: block; cursor: crosshair; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 /* ---------- beme */
-.beme-grid { grid-template-columns: 330px 1fr 420px; }
+.beme-grid { grid-template-columns: 380px 1fr 470px; }
 details.bill { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: #fff; }
 details.bill summary { padding: 9px 12px; cursor: pointer; font-weight: 700; display: flex; justify-content: space-between; }
 details.bill[open] summary { border-bottom: 1px solid var(--line); }
@@ -157,3 +157,7 @@ details.bill[open] summary { border-bottom: 1px solid var(--line); }
 #det-bbs-table select { min-width: 48px; } #det-bbs-table { min-width: 520px; }
 
 .tgroup button:disabled { opacity: .4; cursor: not-allowed; background: transparent; }
+
+input.swatch{width:22px;height:18px;padding:0;border:1px solid #c9d1de;border-radius:3px;background:none;cursor:pointer}
+input.swatch::-webkit-color-swatch-wrapper{padding:1px}
+input.swatch::-webkit-color-swatch{border:none;border-radius:2px}

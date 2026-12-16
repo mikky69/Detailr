@@ -175,8 +175,49 @@ def extract(doc, tol_mm=1.0, max_entities=60000, layer_roles: dict | None = None
         except Exception:
             continue
     ext = extents(prims)
+    used = sorted({p["layer"] for p in prims})
+    for n in used:
+        layers.setdefault(n, {"color": 7, "on": True})
+    allnames = used + sorted(n for n in layers if n not in set(used))   # drawn layers pick first
+    hexes = layer_palette(allnames, {n: layers[n].get("color", 7) for n in allnames})
+    for p in prims:
+        p["hex"] = hexes.get(p["layer"], "#333333")
+    for n in allnames:
+        layers[n]["hex"] = hexes[n]
     return {"prims": prims, "extents": ext, "layers": {n: {**v, "role": role_of(n)} for n, v in layers.items()},
             "units_scale": k, "count": len(prims), "truncated": count >= max_entities}
+
+
+# print-safe, clearly different colours (on white paper and on screen)
+LAYER_PALETTE = ["#1b2433", "#c62828", "#1565c0", "#2e7d32", "#ef6c00", "#6a1b9a", "#00838f", "#ad1457",
+                 "#5d4037", "#827717", "#283593", "#d84315", "#00695c", "#7b1fa2", "#9e9d24", "#4e342e",
+                 "#0277bd", "#558b2f", "#c2185b", "#455a64", "#f9a825", "#3949ab", "#8d6e63", "#00acc1"]
+_ACI_HEX = {1: "#c62828", 2: "#b59a00", 3: "#2e7d32", 4: "#00838f", 5: "#1565c0", 6: "#ad1457", 7: "#1b2433",
+            8: "#616161", 9: "#9e9e9e", 30: "#ef6c00", 40: "#f9a825", 140: "#0277bd", 150: "#1e5bd6", 250: "#333333"}
+
+
+def layer_palette(names, aci=None):
+    """Give every layer its own colour. A layer keeps its CAD colour if no other layer has
+    already taken it; clashes get the next unused palette colour."""
+    aci = aci or {}
+    taken, out = set(), {}
+    for n in names:
+        h = _ACI_HEX.get(int(aci.get(n, 7) or 7))
+        if h and h not in taken:
+            out[n] = h; taken.add(h)
+    free = [c for c in LAYER_PALETTE if c not in taken]
+    i = 0
+    for n in names:
+        if n in out:
+            continue
+        if i < len(free):
+            out[n] = free[i]
+        else:   # more layers than palette entries: spread hues
+            import colorsys
+            r, g, b = colorsys.hls_to_rgb(((i * 0.618) % 1), 0.38, 0.75)
+            out[n] = "#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255))
+        taken.add(out[n]); i += 1
+    return out
 
 
 def extents(prims):
@@ -376,14 +417,21 @@ def infer_shapes(prims, marks):
             continue
         px, py = m["pos"]
         best, bd, bs = None, 1e18, 1e18
-        for b in bars:
+        pool = bars
+        closed = [b for b in bars if b.get("closed") and len(b["pts"]) >= 4]
+        if m.get("spacing") and m["dia"] <= 12 and closed and m["count"] >= 6:
+            pool = closed   # distributed small bars with a spacing are links – use the section link shape
+        for b in pool:
             pts = b["pts"]
             d = min(_seg_dist(px, py, pts[i], pts[i + 1]) for i in range(len(pts) - 1))
             w = b.get("w") or 0
             f = 0.3 if abs(w - m["dia"]) < 0.5 else (1.0 if w == 0 else 3.0)
+            if not m.get("spacing") and not b.get("closed"):
+                blen = sum(math.dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
+                f /= 1 + blen / 2000     # main bars: favour long bars over nearby link lines
             if d * f < bs:
                 best, bd, bs = b, d, d * f
-        if best is None or bd > 1500:
+        if best is None or (bd > 1500 and pool is bars):
             continue
         verts = [v[:2] for v in best["verts"]] if best.get("verts") else best["pts"]
         legs = [math.hypot(verts[i + 1][0] - verts[i][0], verts[i + 1][1] - verts[i][1]) for i in range(len(verts) - 1)]
@@ -416,4 +464,6 @@ def read_summary(src, **kw) -> dict:
     data["issues"] = validate(marks)
     data["bbs"] = bbs_from_marks(marks)
     data["dxfversion"] = doc.dxfversion
+    from .review import dimension_mismatches
+    data["dim_issues"] = dimension_mismatches(doc, units_scale(doc))
     return data
