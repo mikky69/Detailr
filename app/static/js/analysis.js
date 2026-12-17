@@ -6,7 +6,7 @@ let R = null, D = null; // results, design
 let sel = null;        // {type:'node'|'member', id}
 let tool = "select", show = "model", view = "2d", combo = 0, pendingNode = null;
 let pz, three = null;
-const loadTool = { case: "G", dir: "Y", value: -10, kind: "udl" };
+const loadTool = { case: "G", dir: "Y", value: -10, kind: "udl", where: "click", at: 0 };
 let hist = [], hidx = -1;
 
 // ------------------------------------------------------------------ undo / redo
@@ -55,7 +55,9 @@ const TPARAMS = {
   frame2d: [{ k: "bays", label: "Bays", def: 3 }, { k: "storeys", label: "Storeys", def: 3 }, { k: "bay", label: "Bay width", def: 6, unit: "m" }, { k: "storey", label: "Storey height", def: 3.5, unit: "m" },
     { k: "material", label: "Material", type: "sel", def: "rc", opts: [["rc", "Reinforced concrete"], ["steel", "Steel"]] }, { k: "udl_g", label: "Beam UDL Gk", def: 25, unit: "kN/m" }, { k: "udl_q", label: "Beam UDL Qk", def: 10, unit: "kN/m" }, { k: "wind", label: "Wind", def: 5, unit: "kN/m (height)" }],
   beam: [{ k: "spans", label: "Spans (comma sep.)", type: "text", def: "5,6,5", unit: "m" }, { k: "material", label: "Material", type: "sel", def: "rc", opts: [["rc", "Reinforced concrete"], ["steel", "Steel"]] },
-    { k: "udl_g", label: "UDL Gk", def: 20, unit: "kN/m" }, { k: "udl_q", label: "UDL Qk", def: 12, unit: "kN/m" }],
+    { k: "udl_g", label: "UDL Gk", def: 20, unit: "kN/m" }, { k: "udl_q", label: "UDL Qk", def: 12, unit: "kN/m" },
+    { k: "point_g", label: "Point load Gk", def: 0, unit: "kN" }, { k: "point_q", label: "Point load Qk", def: 0, unit: "kN" },
+    { k: "point_span", label: "…on span no.", def: 1 }, { k: "point_a", label: "…at distance from left support (0 = mid-span)", def: 0, unit: "m" }],
   frame3d: [{ k: "bays_x", label: "Bays in X", def: 2 }, { k: "bays_z", label: "Bays in Z", def: 2 }, { k: "storeys", label: "Storeys", def: 2 }, { k: "bay_x", label: "Bay X", def: 6, unit: "m" },
     { k: "bay_z", label: "Bay Z", def: 5, unit: "m" }, { k: "storey", label: "Storey height", def: 3.5, unit: "m" },
     { k: "material", label: "Material", type: "sel", def: "steel", opts: [["steel", "Steel"], ["rc", "Reinforced concrete"]] }, { k: "udl_g", label: "Beam UDL Gk", def: 15, unit: "kN/m" }, { k: "udl_q", label: "Beam UDL Qk", def: 7.5, unit: "kN/m" }],
@@ -74,7 +76,7 @@ export function init() {
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
   drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); importDxf(e.dataTransfer.files[0]); });
-  file.addEventListener("change", () => importDxf(file.files[0]));
+  file.addEventListener("change", () => { const f = file.files[0]; file.value = ""; if (f) importDxf(f); });
   $("#an-sample").addEventListener("click", async () => {
     try { const m = await api("/api/analysis/import-sample", { name: "frame_3d.dxf", code: state.code }); addDefaultLoads(m); setModel(m); toast("Imported 3D frame: beams loaded with 10 kN/m G + 5 kN/m Q"); } catch (e) { toast(e.message, true); }
   });
@@ -87,7 +89,7 @@ export function init() {
   $("#an-report").addEventListener("click", report);
   $("#an-save").addEventListener("click", () => M && download(new Blob([JSON.stringify(M, null, 1)], { type: "application/json" }), (M.name || "model").replace(/\W+/g, "_") + ".json"));
   $("#an-open").addEventListener("click", () => $("#an-open-file").click());
-  $("#an-open-file").addEventListener("change", async (e) => { const f = e.target.files[0]; if (f) setModel(JSON.parse(await f.text())); });
+  $("#an-open-file").addEventListener("change", async (e) => { const f = e.target.files[0]; e.target.value = ""; if (!f) return; try { setModel(JSON.parse(await f.text())); } catch (err) { toast("That file is not a Detailr model (.json): " + err.message, true); } });
   $("#an-name").addEventListener("input", (e) => M && (M.name = e.target.value));
   $("#an-sw").addEventListener("change", (e) => { if (M) { M.self_weight = e.target.checked; invalidate(); } });
   $("#an-grade").addEventListener("change", (e) => { if (M) { M.grade = e.target.value; invalidate(); } });
@@ -213,7 +215,7 @@ function pick(wx, wy) {
     const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy || 1;
     const t = Math.max(0, Math.min(1, ((wx - a[0]) * dx + (wy - a[1]) * dy) / L2));
     const d = Math.hypot(wx - a[0] - t * dx, wy - a[1] - t * dy);
-    if (d < bd) { bd = d; best = { type: "member", id: m.id }; }
+    if (d < bd) { bd = d; best = { type: "member", id: m.id, t }; }
   }
   return best;
 }
@@ -228,6 +230,29 @@ function onDown2d([wx, wy], e, down) {
     down.drag = ([x, y]) => { const s = snap(x, y); n.x = +s[0].toFixed(4); n.y = +s[1].toFixed(4); if (R) { R = null; D = null; renderResults(); } pz.redraw(); };
     down.dragEnd = () => { record(); renderTable(); renderSelection(); };
   }
+}
+
+function memberLength(m) {
+  const a = nodeById(m.i), b = nodeById(m.j);
+  return Math.hypot((b.x || 0) - (a.x || 0), (b.y || 0) - (a.y || 0), (b.z || 0) - (a.z || 0));
+}
+
+// add the current load-tool load at a picked node / member (t = 0…1 along the member, where clicked)
+function addLoadAt(p) {
+  const dirv = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] }[loadTool.dir].map((c) => c * loadTool.value);
+  if (p.type === "node") {
+    M.node_loads.push({ node: p.id, case: loadTool.case, F: [...dirv, 0, 0, 0] });
+    invalidate(); toast(`Added ${loadTool.case} point load ${loadTool.value} kN at node ${p.id}`); return;
+  }
+  if (loadTool.kind === "udl") {
+    M.member_loads.push({ member: p.id, case: loadTool.case, w: dirv, kind: "udl" });
+    invalidate(); toast(`Added ${loadTool.case} UDL ${loadTool.value} kN/m on member ${p.id}`); return;
+  }
+  const m = memberById(p.id), L = memberLength(m);
+  let a = loadTool.where === "mid" ? L / 2 : loadTool.where === "at" ? Math.min(Math.max(+loadTool.at || 0, 0), L) : (p.t ?? 0.5) * L;
+  a = Math.round(a / 0.05) * 0.05;
+  M.member_loads.push({ member: p.id, case: loadTool.case, P: dirv, kind: "point", a: +a.toFixed(3), relative: false });
+  invalidate(); toast(`Added ${loadTool.case} point load ${loadTool.value} kN on member ${p.id}, ${fmt(a, 2)} m from node ${m.i}`);
 }
 
 function onClick2d([wx, wy], e) {
@@ -265,10 +290,9 @@ function onClick2d([wx, wy], e) {
     invalidate(); toast(nxt ? `Node ${p.id}: ${nxt} support` : `Node ${p.id}: support removed`); return;
   }
   if (tool === "load") {
-    const dirv = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] }[loadTool.dir].map((c) => c * loadTool.value);
-    if (p.type === "member") M.member_loads.push({ member: p.id, case: loadTool.case, w: dirv, kind: "udl" });
-    else M.node_loads.push({ node: p.id, case: loadTool.case, F: [...dirv, 0, 0, 0] });
-    invalidate(); toast(`Added ${loadTool.case} ${p.type === "member" ? "UDL " + loadTool.value + " kN/m" : "point load " + loadTool.value + " kN"} on ${p.type} ${p.id}`); return;
+    if (!p) return;
+    addLoadAt(p);
+    return;
   }
   if (tool === "delete") deleteItem(p);
 }
@@ -373,6 +397,18 @@ function draw2d(ctx, pz) {
       let dx = dir[0] - d0[0], dy = dir[1] - d0[1]; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
       const col = { G: "#455a64", Q: "#1565c0", W: "#2e7d32" }[l.case] || "#6a1b9a";
       ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+      if (l.kind === "point") {     // single arrow at its position along the member
+        const L = memberLength(m) || 1;
+        const t = l.relative === false || (l.a ?? 0.5) > 1 ? (l.a ?? L / 2) / L : (l.a ?? 0.5);
+        const [ax, ay] = S(a), [bx, by] = S(b);
+        const x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x - dx * 44, y + dy * 44); ctx.lineTo(x - dx * 7, y + dy * 7); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - dx * 10 - dy * 4.5, y + dy * 10 - dx * 4.5); ctx.lineTo(x - dx * 10 + dy * 4.5, y + dy * 10 + dx * 4.5); ctx.fill();
+        ctx.font = "bold 10px Segoe UI, Arial"; ctx.textAlign = "center";
+        ctx.fillText(`${l.case} ${fmt(mag, 1)} kN @ ${fmt(t * L, 2)} m`, x - dx * 52, y + dy * 52);
+        continue;
+      }
       const off = { G: 22, Q: 34, W: 26 }[l.case] || 28;
       const n = 6;
       const [ax, ay] = S(a), [bx, by] = S(b);
@@ -442,10 +478,13 @@ function renderTable() {
       M.sections.map((s, k) => `<tr><td>${inp(s.id, `data-s="${k}" data-k="id"`, 46, "text")}</td><td><select data-s="${k}" data-k="type">${["steel", "rc", "timber"].map((x) => `<option ${x === s.type ? "selected" : ""}>${x}</option>`).join("")}</select></td>
       <td>${s.type === "steel" ? steelSelect(s.name, `data-s="${k}" data-k="name"`) : `${inp(s.b || 300, `data-s="${k}" data-k="b"`, 46)}×${inp(s.h || 500, `data-s="${k}" data-k="h"`, 46)}${s.type === "timber" ? `<select data-s="${k}" data-k="grade">${state.meta.timber_grades.map((g) => `<option ${g === s.grade ? "selected" : ""}>${g}</option>`).join("")}</select>` : ""}`}</td></tr>`).join("") + "</tbody></table>";
   } else {
-    html = `<table class="grid"><thead><tr><th>On</th><th>Case</th><th>Fx/wx</th><th>Fy/wy</th><th>Fz/wz</th><th></th></tr></thead><tbody>` +
-      M.member_loads.map((l, k) => { const w = l.w || l.P || [0, 0, 0]; return `<tr><td>M ${esc(l.member)}${l.kind === "point" ? " (P)" : ""}</td><td><select data-ml="${k}" data-k="case">${["G", "Q", "W"].map((c) => `<option ${c === l.case ? "selected" : ""}>${c}</option>`).join("")}</select></td>${[0, 1, 2].map((c) => `<td>${inp(w[c], `data-ml="${k}" data-c="${c}"`, 50)}</td>`).join("")}<td><button class="btn small" data-delml="${k}">✕</button></td></tr>`; }).join("") +
-      M.node_loads.map((l, k) => `<tr><td>N ${esc(l.node)}</td><td><select data-nl="${k}" data-k="case">${["G", "Q", "W"].map((c) => `<option ${c === l.case ? "selected" : ""}>${c}</option>`).join("")}</select></td>${[0, 1, 2].map((c) => `<td>${inp(l.F[c], `data-nl="${k}" data-c="${c}"`, 50)}</td>`).join("")}<td><button class="btn small" data-delnl="${k}">✕</button></td></tr>`).join("") +
-      "</tbody></table><div class='small muted' style='padding:6px'>Member UDLs in kN/m (global axes, Y up); node loads in kN. Use the ⇩ Load tool to add by clicking.</div>";
+    html = `<table class="grid"><thead><tr><th>On</th><th>Case</th><th>Fx/wx</th><th>Fy/wy</th><th>Fz/wz</th><th>at (m)</th><th></th></tr></thead><tbody>` +
+      M.member_loads.map((l, k) => { const w = l.w || l.P || [0, 0, 0]; const pt = l.kind === "point";
+        const m = memberById(l.member), L = m ? memberLength(m) : 0;
+        const a = pt ? (l.relative === false || (l.a ?? 0.5) > 1 ? (l.a ?? L / 2) : (l.a ?? 0.5) * L) : null;
+        return `<tr><td title="${pt ? "Point load (kN)" : "UDL (kN/m)"}">M ${esc(l.member)} <span class="small muted">${pt ? "P" : "UDL"}</span></td><td><select data-ml="${k}" data-k="case">${["G", "Q", "W"].map((c) => `<option ${c === l.case ? "selected" : ""}>${c}</option>`).join("")}</select></td>${[0, 1, 2].map((c) => `<td>${inp(w[c], `data-ml="${k}" data-c="${c}"`, 50)}</td>`).join("")}<td>${pt ? inp(+a.toFixed(3), `data-mla="${k}" step="0.05"`, 52) : '<span class="muted small">full</span>'}</td><td><button class="btn small" data-delml="${k}">✕</button></td></tr>`; }).join("") +
+      M.node_loads.map((l, k) => `<tr><td>N ${esc(l.node)} <span class="small muted">P</span></td><td><select data-nl="${k}" data-k="case">${["G", "Q", "W"].map((c) => `<option ${c === l.case ? "selected" : ""}>${c}</option>`).join("")}</select></td>${[0, 1, 2].map((c) => `<td>${inp(l.F[c], `data-nl="${k}" data-c="${c}"`, 50)}</td>`).join("")}<td><span class="muted small">node</span></td><td><button class="btn small" data-delnl="${k}">✕</button></td></tr>`).join("") +
+      "</tbody></table><div class='small muted' style='padding:6px'>UDLs in kN/m and point loads in kN (global axes, Y up, − = down). <b>at</b> = distance of a point load from the member's start node (m). Use the ⇩ Load tool to add by clicking.</div>";
   }
   host.innerHTML = html;
   host.querySelectorAll("[data-n]").forEach((el) => el.addEventListener("change", () => { M.nodes[+el.dataset.n][el.dataset.k] = Number(el.value); invalidate(); }));
@@ -460,6 +499,10 @@ function renderTable() {
   }));
   host.querySelectorAll("[data-ml]").forEach((el) => el.addEventListener("change", () => { const l = M.member_loads[+el.dataset.ml]; if (el.dataset.k) l.case = el.value; else { const arr = l.w || l.P; arr[+el.dataset.c] = Number(el.value); } invalidate(); }));
   host.querySelectorAll("[data-nl]").forEach((el) => el.addEventListener("change", () => { const l = M.node_loads[+el.dataset.nl]; if (el.dataset.k) l.case = el.value; else l.F[+el.dataset.c] = Number(el.value); invalidate(); }));
+  host.querySelectorAll("[data-mla]").forEach((el) => el.addEventListener("change", () => {
+    const l = M.member_loads[+el.dataset.mla], m = memberById(l.member), L = m ? memberLength(m) : 1e9;
+    l.a = Math.min(Math.max(Number(el.value) || 0, 0), L); l.relative = false; invalidate();
+  }));
   host.querySelectorAll("[data-delml]").forEach((el) => el.addEventListener("click", () => { M.member_loads.splice(+el.dataset.delml, 1); invalidate(); }));
   host.querySelectorAll("[data-delnl]").forEach((el) => el.addEventListener("click", () => { M.node_loads.splice(+el.dataset.delnl, 1); invalidate(); }));
 }
@@ -487,8 +530,16 @@ function renderSelection() {
     host.innerHTML = `<div class="card"><h4>⇩ Load tool</h4>
       <div class="field"><label>Load case</label><select id="lt-case">${["G", "Q", "W"].map((c) => `<option ${c === loadTool.case ? "selected" : ""}>${c}</option>`).join("")}</select></div>
       <div class="field"><label>Direction (global)</label><select id="lt-dir">${["X", "Y", "Z"].map((c) => `<option ${c === loadTool.dir ? "selected" : ""}>${c}</option>`).join("")}</select></div>
-      <div class="field"><label>Value (− = down)</label><div class="inp-unit"><input type="number" id="lt-val" value="${loadTool.value}"><span class="unit">kN/m · kN</span></div></div>
-      <div class="small muted">Click a member for a UDL, or a node for a point load.</div></div>`;
+      <div class="field"><label>Load type</label><select id="lt-kind"><option value="udl" ${loadTool.kind === "udl" ? "selected" : ""}>UDL on member (kN/m)</option><option value="point" ${loadTool.kind === "point" ? "selected" : ""}>Point load on member (kN)</option></select></div>
+      <div class="field"><label>Value (− = down)</label><div class="inp-unit"><input type="number" id="lt-val" value="${loadTool.value}"><span class="unit" id="lt-unit">${loadTool.kind === "udl" ? "kN/m" : "kN"}</span></div></div>
+      <div id="lt-pos" style="display:${loadTool.kind === "point" ? "" : "none"}">
+        <div class="field"><label>Position</label><select id="lt-where"><option value="click" ${loadTool.where === "click" ? "selected" : ""}>Where I click</option><option value="mid" ${loadTool.where === "mid" ? "selected" : ""}>Mid-span</option><option value="at" ${loadTool.where === "at" ? "selected" : ""}>Distance from start node</option></select></div>
+        <div class="field" id="lt-at-f" style="display:${loadTool.where === "at" ? "" : "none"}"><label>Distance a</label><div class="inp-unit"><input type="number" step="0.05" id="lt-at" value="${loadTool.at}"><span class="unit">m</span></div></div>
+      </div>
+      <div class="small muted">Click a member to add the load. Clicking a node adds a point load at that node. Edit positions in the Loads table.</div></div>`;
+    $("#lt-kind").onchange = (e) => { loadTool.kind = e.target.value; $("#lt-pos").style.display = loadTool.kind === "point" ? "" : "none"; $("#lt-unit").textContent = loadTool.kind === "udl" ? "kN/m" : "kN"; };
+    $("#lt-where").onchange = (e) => { loadTool.where = e.target.value; $("#lt-at-f").style.display = loadTool.where === "at" ? "" : "none"; };
+    $("#lt-at").oninput = (e) => (loadTool.at = Number(e.target.value));
     $("#lt-case").onchange = (e) => (loadTool.case = e.target.value);
     $("#lt-dir").onchange = (e) => (loadTool.dir = e.target.value);
     $("#lt-val").oninput = (e) => (loadTool.value = Number(e.target.value));
@@ -558,6 +609,8 @@ async function run() {
     M.code = state.code; M.grade = $("#an-grade").value;
     const out = await api("/api/analysis/run", M);
     R = out.results; D = out.design;
+    // plot shear with the textbook convention: +R at the left support drawn above the line
+    for (const c of R.combos) for (const m of c.members) { m.Vy = m.Vy.map((v) => -v); m.Vz = m.Vz.map((v) => -v); }
     const cs = $("#an-combo"); cs.innerHTML = R.combos.map((c, i) => `<option value="${i}">${esc(c.name)}</option>`).join("");
     combo = 0; cs.value = "0";
     show = "util"; $$("#an-show button").forEach((x) => x.classList.toggle("on", x.dataset.s === "util"));

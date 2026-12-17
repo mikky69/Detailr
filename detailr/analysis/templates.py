@@ -103,7 +103,8 @@ def frame2d(bays=3, storeys=3, bay=6.0, storey=3.5, code="BS", material="rc", ud
             "member_loads": [l for l in loads if "member" in l], "node_loads": [l for l in loads if "node" in l]}
 
 
-def continuous_beam(spans=(5.0, 6.0, 5.0), code="BS", material="rc", udl_g=20.0, udl_q=12.0, **_):
+def continuous_beam(spans=(5.0, 6.0, 5.0), code="BS", material="rc", udl_g=20.0, udl_q=12.0,
+                    point_g=0.0, point_q=0.0, point_span=1, point_a=0.0, cantilever=0.0, **_):
     if isinstance(spans, str):
         spans = [float(s) for s in spans.split(",") if s.strip()]
     x = 0.0
@@ -114,8 +115,17 @@ def continuous_beam(spans=(5.0, 6.0, 5.0), code="BS", material="rc", udl_g=20.0,
     members, loads = [], []
     for i in range(len(spans)):
         members.append({"id": f"S{i+1}", "i": i + 1, "j": i + 2, "section": "BM"})
-        loads.append({"member": f"S{i+1}", "case": "G", "w": [0, -udl_g, 0]})
-        loads.append({"member": f"S{i+1}", "case": "Q", "w": [0, -udl_q, 0]})
+        if udl_g:
+            loads.append({"member": f"S{i+1}", "case": "G", "w": [0, -udl_g, 0]})
+        if udl_q:
+            loads.append({"member": f"S{i+1}", "case": "Q", "w": [0, -udl_q, 0]})
+    # optional point load on one span (a = 0 → mid-span)
+    k = min(max(int(point_span or 1), 1), len(spans)) - 1
+    a = float(point_a or 0) or spans[k] / 2
+    a = min(max(a, 0.0), spans[k])
+    for case, P in (("G", point_g), ("Q", point_q)):
+        if P:
+            loads.append({"member": f"S{k+1}", "case": case, "kind": "point", "P": [0, -float(P), 0], "a": a, "relative": False})
     sup = [{"node": 1, "fix": "pinned"}] + [{"node": i + 2, "fix": "roller"} for i in range(len(spans))]
     sec = {"id": "BM", "type": "rc", "b": 300, "h": 600} if material == "rc" else {"id": "BM", "type": "steel", "name": "UB 406x178x60"}
     return {"name": "Continuous beam", "dim": 2, "code": code, "self_weight": True, "nodes": nodes,

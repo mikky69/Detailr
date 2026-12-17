@@ -87,7 +87,7 @@ def analyse_set(pages: list, overrides: dict | None = None) -> dict:
     for pg in pages:
         if not pg.get("dxf"):
             continue
-        prims_by[pg["page"]] = dxf_engine.extract(dxf_engine.load(pg["dxf"]))["prims"]
+        prims_by[pg["page"]] = dxf_engine.extract_bytes(pg["dxf"])["prims"]
     forced = {p: ov[p].get("scale") for p in ov if ov[p].get("scale")}
     # pass 1 – per sheet
     for n, prims in prims_by.items():

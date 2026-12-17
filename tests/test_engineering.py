@@ -61,3 +61,19 @@ def test_bend_radius_fillet():
     pts = dxf_engine.fillet_polyline([[0, 300], [0, 0], [1000, 0]], 50)
     assert len(pts) > 5 and pts[0] == [0, 300]
     assert dxf_engine.shape_length("21", {"A": 310, "B": 5920, "C": 310}, 20) == 6450
+
+
+def test_point_loads_sfd_bmd():
+    """Point load only, and point load + UDL, on a 6 m simply supported beam: hand-calc values."""
+    from detailr.analysis import templates
+    from detailr.analysis.frame import analyse
+    m = templates.make("beam", spans="6", udl_g=0, udl_q=0, point_g=60, point_a=2)
+    m["self_weight"] = False; m["combos"] = [{"name": "G", "G": 1.0}]
+    mm = analyse(m)["combos"][0]["members"][0]
+    assert abs(mm["max"]["Msag"] - 80) < 0.01                    # Pab/L
+    assert sorted({round(v, 2) for v in mm["Vy"]}) == [-40.0, 20.0]   # jump of P at a
+    m = templates.make("beam", spans="6", udl_g=10, udl_q=0, point_g=60, point_a=2)
+    m["self_weight"] = False; m["combos"] = [{"name": "G", "G": 1.0}]
+    r = analyse(m)["combos"][0]
+    assert [round(x["R"][1], 2) for x in r["reactions"]] == [70.0, 50.0]
+    assert abs(r["members"][0]["max"]["Msag"] - 120) < 0.01

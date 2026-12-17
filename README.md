@@ -33,13 +33,13 @@ uvicorn app.main:app --reload
 # open http://127.0.0.1:8000
 ```
 ### Deploy on Vercel
-The repo is ready for Vercel's zero-configuration FastAPI support (entrypoint `app/main.py`, Python 3.12 from `.python-version`, 60 s function timeout in `vercel.json`).
+The repo is ready for Vercel's zero-configuration FastAPI support (entrypoint `app/main.py`, Python 3.12 from `.python-version`, 300 s function timeout in `vercel.json` (the Hobby maximum)).
 
 1. Push this folder to GitHub (e.g. `mikky69/Detailr`).
 2. On vercel.com → **Add New… → Project** → import the repo → **Deploy** (no build command or settings needed).
    Or from a terminal: `npm i -g vercel && vercel` (then `vercel --prod`).
 
-The server is stateless: the browser gzips each DXF and sends it with every request, so it works across serverless instances. Limits on Vercel: about **4 MB per compressed drawing** (a 20–40 MB DXF usually fits) and 60 s per request. Purge big drawings or run locally for anything larger.
+The server is stateless: the browser gzips each DXF and sends it with every request, so it works across serverless instances. Limits on Vercel: about **4 MB per compressed drawing** (a 20–40 MB DXF usually fits) and 300 s per request (a 12-page structural set takes about 20 s). Purge big drawings or run locally for anything larger.
 
 Docker: `docker build -t detailr . && docker run -p 8000:8000 detailr`. Works fully offline (three.js is vendored).
 

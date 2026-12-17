@@ -173,3 +173,22 @@ def test_design_from_prompt():
     assert r["element"] == "pad-footing" and r["form_params"]["Gk"] == 800 and r["result"]["status"]
     r = c.post("/api/design-prompt", json={"text": "steel beam 7.5 m span 18 kN/m dead 10 kN/m imposed S355"}).json()
     assert r["section"].startswith("UB")
+
+
+def _gz(path_or_bytes):
+    import base64, gzip
+    raw = path_or_bytes if isinstance(path_or_bytes, bytes) else open(path_or_bytes, "rb").read()
+    return base64.b64encode(gzip.compress(raw)).decode()
+
+
+def test_beme_single_plan_pdf_is_not_a_cover():
+    j = c.post("/api/beme/document", json={"file_gz": _gz(str(ROOT / "samples" / "house_plan.pdf"))}).json()
+    assert j["pages"][0]["kind"] == "arch_plan" and j["pages"][0]["include"] and j["quantities"]
+
+
+def test_beme_scanned_pdf_explains():
+    import io
+    from PIL import Image
+    b = io.BytesIO(); Image.new("RGB", (800, 600), "white").save(b, "PDF")
+    j = c.post("/api/beme/document", json={"file_gz": _gz(b.getvalue())}).json()
+    assert any("scanned" in w for w in j["warnings"]) and not j["quantities"]

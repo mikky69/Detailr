@@ -220,6 +220,25 @@ def layer_palette(names, aci=None):
     return out
 
 
+# ---------------------------------------------------------------- parse each drawing once per request
+_EXTRACT_CACHE: dict = {}
+
+
+def extract_bytes(data: bytes) -> dict:
+    """load()+extract() with a small in-memory cache keyed by content hash. A drawing set is read
+    several times while it is analysed; parsing the DXF again each time was most of the run time.
+    Returns a fresh copy every call, so callers may change it freely."""
+    import hashlib, pickle
+    key = hashlib.sha1(data).hexdigest()
+    hit = _EXTRACT_CACHE.get(key)
+    if hit is None:
+        hit = pickle.dumps(extract(load(data)), protocol=pickle.HIGHEST_PROTOCOL)
+        if len(_EXTRACT_CACHE) > 48:
+            _EXTRACT_CACHE.pop(next(iter(_EXTRACT_CACHE)))
+        _EXTRACT_CACHE[key] = hit
+    return pickle.loads(hit)
+
+
 def extents(prims):
     xs, ys = [], []
     for p in prims:

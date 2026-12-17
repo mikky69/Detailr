@@ -213,7 +213,7 @@ def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[
     from pdfminer.high_level import extract_pages
     from pdfminer.layout import LAParams
     pages = list(extract_pages(io.BytesIO(data), page_numbers=[max(int(page) - 1, 0)],
-                               laparams=LAParams(line_margin=0.3, char_margin=1.5)))
+                               laparams=LAParams(line_margin=0.3, char_margin=1.5, boxes_flow=None)))
     if not pages:
         raise ValueError(f"The PDF has no page {page}.")
     lay = pages[0]
@@ -240,7 +240,7 @@ def pdf_document(data: bytes, scales: dict | None = None, max_pages: int = 60) -
     from pdfminer.layout import LAParams
     out = []
     scales = {int(k): v for k, v in (scales or {}).items() if v}
-    for i, lay in enumerate(extract_pages(io.BytesIO(data), laparams=LAParams(line_margin=0.3, char_margin=1.5))):
+    for i, lay in enumerate(extract_pages(io.BytesIO(data), laparams=LAParams(line_margin=0.3, char_margin=1.5, boxes_flow=None))):
         if i >= max_pages:
             break
         paths, texts, images = _walk_page(lay)

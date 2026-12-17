@@ -11,7 +11,7 @@ export function init() {
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
   drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); });
-  file.addEventListener("change", () => file.files[0] && loadFile(file.files[0]));
+  file.addEventListener("change", () => { const f = file.files[0]; file.value = ""; if (f) loadFile(f); });
   $("#det-sample").addEventListener("click", () => { S.src = { file_id: "sample:beam_detail.dxf" }; S.fileId = 1; S.name = "beam_detail.dxf (sample)"; S.roles = {}; S.hidden.clear(); S.colors = {}; preview(true); });
   $("#det-sample-prota").addEventListener("click", () => { S.src = { file_id: "sample:prota_style.dxf" }; S.fileId = 1; S.name = "prota_style.dxf (sample)"; S.roles = {}; S.hidden.clear(); S.colors = {}; S.mode = "layout"; preview(true); });
   $("#det-sample-set").addEventListener("click", () => { S.src = { file_id: "sample:drawing_set.pdf", pdf_page: 6 }; S.fileId = 1; S.name = "drawing_set.pdf (sample)"; S.roles = {}; S.hidden.clear(); S.colors = {}; preview(true); });

@@ -35,10 +35,10 @@ export function init() {
   drop.addEventListener("click", () => file.click());
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); loadFile(e.dataTransfer.files[0]); });
-  file.addEventListener("change", () => loadFile(file.files[0]));
-  $("#bm-sample").addEventListener("click", () => { S.src = { file_id: "sample:house_plan.dxf" }; S.fileId = 1; resetDoc(); analyseSet(); });
-  $("#bm-sample-set").addEventListener("click", () => { S.src = { file_id: "sample:drawing_set.pdf" }; S.fileId = 1; resetDoc(); analyseSet(); });
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); });
+  file.addEventListener("change", () => { const f = file.files[0]; file.value = ""; if (f) loadFile(f); });  // value reset: picking the same file again works
+  $("#bm-sample").addEventListener("click", () => loadSample("house_plan.dxf"));
+  $("#bm-sample-set").addEventListener("click", () => loadSample("drawing_set.pdf"));
   $("#bm-manual-btn").addEventListener("click", () => { const m = $("#bm-manual"); m.style.display = m.style.display === "none" ? "block" : "none"; });
   $("#bmm-go").addEventListener("click", manual);
   $("#bm-remeasure").addEventListener("click", measure);
@@ -59,10 +59,44 @@ function renderPrices() {
   $$("#bm-prices [data-p]").forEach((el) => el.addEventListener("input", debounce(() => { S.prices[el.dataset.p] = Number(el.value); build(); }, 400)));
 }
 
+// busy overlay with a message and elapsed time, so a long drawing set never looks frozen
+let _tick = null;
+function working(msg) {
+  const el = $("#bm-busy");
+  if (!el) return;
+  clearInterval(_tick);
+  if (!msg) { el.classList.remove("on"); const m = el.querySelector(".busy-msg"); if (m) m.remove(); return; }
+  el.classList.add("on");
+  let m = el.querySelector(".busy-msg");
+  if (!m) { m = document.createElement("div"); m.className = "busy-msg"; el.appendChild(m); }
+  const t0 = Date.now();
+  const draw = () => { const s = Math.round((Date.now() - t0) / 1000); m.innerHTML = `${msg}<br><span class="small muted">${s} s${s > 20 ? " · large sets can take up to a minute or two" : ""}</span>`; };
+  draw(); _tick = setInterval(draw, 1000);
+}
+
+function clearAll() {
+  resetDoc(); S.q = null; S.prims = []; S.beme = null; S.fileId = null;
+  $("#bm-summary").innerHTML = "–"; $("#bm-set").innerHTML = ""; $("#bm-struct").innerHTML = "–";
+  ["#bm-pdf", "#bm-xlsx", "#bm-view"].forEach((s) => ($(s).disabled = true));
+  renderQ(); renderLayers(); pz.redraw();
+}
+
+async function loadSample(name) {
+  clearAll();
+  S.src = { file_id: "sample:" + name }; S.fileId = 1;
+  working(`Reading sample “${name}”…`);
+  try { await analyseSet(true); } finally { working(null); }
+}
+
 async function loadFile(f) {
   if (!f) return;
-  busy("#bm-busy", true);
-  try { S.src = await prepareFile(f); S.fileId = 1; resetDoc(); await analyseSet(); } catch (e) { toast(e.message, true); } finally { busy("#bm-busy", false); }
+  // a new drawing replaces everything from the previous one
+  clearAll();
+  const isPdf = /\.pdf$/i.test(f.name);
+  working(isPdf ? `Reading “${esc(f.name)}” – every page is scanned and members de-duplicated…` : `Reading “${esc(f.name)}”…`);
+  try { S.src = await prepareFile(f); S.fileId = 1; await analyseSet(true); }
+  catch (e) { toast(e.message, true); }
+  finally { working(null); }
 }
 
 async function measure() {
@@ -78,9 +112,9 @@ async function measure() {
 
 function resetDoc() { S.layerMap = {}; S.overrides = {}; S.scales = {}; S.doc = null; S.rebar = []; S.footings = []; S.columns = []; S.beams = []; S.slabs = []; }
 
-async function analyseSet() {
+async function analyseSet(fromLoad) {
   if (!S.fileId) return;
-  busy("#bm-busy", true);
+  if (!fromLoad) working("Re-reading the drawing set with your changes…");
   try {
     const r = await api("/api/beme/document", { ...S.src, overrides: S.overrides, scales: S.scales });
     S.doc = r;
@@ -90,14 +124,19 @@ async function analyseSet() {
     S.beams = (r.beams || []).map((x) => ({ include: true, ...x }));
     S.slabs = (r.slabs || []).map((x) => ({ include: true, ...x }));
     if (r.quantities) { S.q = r.quantities; S.prims = r.prims; }
-    else if (!S.q) { $("#bm-manual").style.display = "block"; toast("No floor plan found in this set – enter the building dimensions (left)."); }
+    else if (!S.q) $("#bm-manual").style.display = "block";
+    const scanned = r.warnings.find((w) => /no drawing lines|scanned/i.test(w));
     if (r.storeys_detected && r.storeys_detected > 1) { const el = $('#bm-params [data-k="storeys"]'); if (el) el.value = r.storeys_detected; }
     renderSet(); renderStruct(); if (S.q) { renderQ(); renderLayers(); fitView(); }
     build();
     const plan = r.pages.find((p) => p.page === r.plan_page);
-    toast(`Read ${r.page_count} page(s): ${r.pages.filter((p) => !p.include).length} skipped (cover/notes), ` +
-          `${r.rebar.length} bar marks${r.merged.length ? `, ${r.merged.length} duplicates merged` : ""}` + (plan ? ` · plan from page ${plan.page}` : ""));
-  } catch (e) { toast(e.message, true); } finally { busy("#bm-busy", false); }
+    if (scanned) toast(scanned, true);
+    else if (!r.quantities && !r.rebar.length && !S.footings.length && !S.beams.length)
+      toast("Nothing measurable was found in this file. Check the page types on the left, or enter the building dimensions manually.", true);
+    else toast(`Read ${r.page_count} page(s): ${r.pages.filter((p) => !p.include).length} skipped (cover/notes), ` +
+          `${r.rebar.length} bar marks${r.merged.length ? `, ${r.merged.length} duplicates merged` : ""}` + (plan ? ` · plan from page ${plan.page}` : "") +
+          (r.quantities ? "" : " · no floor plan – enter the building dimensions (left)"));
+  } catch (e) { toast(e.message, true); } finally { if (!fromLoad) working(null); }
 }
 
 function renderSet() {
@@ -142,7 +181,7 @@ function renderStruct() {
       ${S.slabs.map((m, i) => `<tr><td><input type="checkbox" data-bs="s${i}" data-k="include" ${m.include ? "checked" : ""}></td><td class="small">${esc(m.tag)} · ${m.panels} panels</td>
         <td><input type="number" data-bs="s${i}" data-k="area" value="${m.area}" style="width:56px"> m²</td>
         <td><input type="number" data-bs="s${i}" data-k="d" value="${m.d}" style="width:48px"> mm</td></tr>`).join("")}</tbody></table>` : ""}
-    ${d.warnings.length ? `<details style="margin-top:6px"><summary class="small" style="color:var(--warn);cursor:pointer">⚠ ${d.warnings.length} item(s) to check</summary><ul class="small">${d.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></details>` : ""}
+    ${d.warnings.length ? `<details style="margin-top:6px" ${d.warnings.some((w) => /no drawing lines|scanned|no floor plan/i.test(w)) ? "open" : ""}><summary class="small" style="color:var(--warn);cursor:pointer">⚠ ${d.warnings.length} item(s) to check</summary><ul class="small">${d.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></details>` : ""}
     ${d.merged.length ? `<details><summary class="small muted" style="cursor:pointer">↺ ${d.merged.length} duplicate(s) merged</summary><ul class="small muted">${d.merged.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></details>` : ""}`;
   const recompute = (r) => { r.total = r.n_members * r.n_each; r.kg = +(r.total * (r.length || 0) / 1000 * r.dia * r.dia / 162.2).toFixed(2); };
   host.querySelectorAll("[data-ri]").forEach((el) => el.addEventListener("change", () => {
@@ -202,6 +241,7 @@ function draw(ctx, pz) {
 
 function renderQ() {
   const q = S.q;
+  if (!q) { $("#bm-q").innerHTML = ""; return; }
   const op = Object.values(q.openings || {});
   $("#bm-q").innerHTML = `<div class="kpis">
     <div class="kpi"><div class="v">${fmt(q.gross_floor_area_m2, 1)} m²</div><div class="l">Gross floor area</div></div>

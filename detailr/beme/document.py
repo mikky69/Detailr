@@ -52,7 +52,11 @@ def classify(page: dict, n_marks: int) -> tuple[str, str]:
     alltxt = " ".join(page.get("text", [])).upper()
     title = titles[0].title() if titles else f"Page {page.get('page', 1)}"
     head = " | ".join(titles[:4])
-    if page.get("page", 1) == 1 and n_marks == 0 and (page["paths"] < 40 or any(k in alltxt for k in ("DRAWING LIST", "CONTENTS", "INDEX", "COVER"))):
+    drawing_words = ("PLAN", "ELEVATION", "SECTION", "LAYOUT", "DETAIL", "FOUNDATION", "BEAM", "COLUMN", "SLAB", "ROOF")
+    listed = any(k in alltxt for k in ("DRAWING LIST", "LIST OF DRAWINGS", "CONTENTS", "INDEX", "COVER SHEET", "COVER PAGE"))
+    # a cover sheet is page 1 of a SET, with a drawing list or almost no linework – never a lone plan
+    if page.get("page", 1) == 1 and n_marks == 0 and page.get("n_pages", 1) > 1 and \
+            (listed or (page["paths"] < 40 and not any(k in head for k in drawing_words))):
         return "cover", title
     if ("BAR MARK" in alltxt and ("SHAPE" in alltxt or "LENGTH" in alltxt)) or ("BENDING SCHEDULE" in head and page["paths"] > 10):
         return "schedule", title
@@ -156,7 +160,7 @@ def _element_from_name(name, default):
 def analyse(pages: list[dict], overrides: dict | None = None, defaults: dict | None = None) -> dict:
     """pages: list of {page, dxf, text, text_items, paths, texts, scale, scale_detected}."""
     from . import prota_set
-    sample = [dxf_engine.extract(dxf_engine.load(p["dxf"]))["prims"] for p in pages[:14] if p.get("dxf")]
+    sample = [dxf_engine.extract_bytes(p["dxf"])["prims"] for p in pages[:14] if p.get("dxf")]
     if prota_set.is_prota_style(sample):
         r = prota_set.analyse_set(pages, overrides)
         r["kind_labels"] = KIND_LABEL
@@ -167,11 +171,17 @@ def analyse(pages: list[dict], overrides: dict | None = None, defaults: dict | N
     merged = []
     prims_by_page = {}
     for p in pages:
+        p["n_pages"] = len(pages)
+    if pages and not any(p.get("dxf") for p in pages):
+        warnings.append("This PDF has no drawing lines – it looks like a scanned image or photo. BEME needs a vector PDF "
+                        "exported from CAD (AutoCAD, ArchiCAD, Revit, Prota: Print/Export to PDF), or a DWG/DXF file. "
+                        "You can still enter the building dimensions manually.")
+    for p in pages:
         if not p.get("dxf"):
             info.append({"page": p["page"], "kind": "other", "title": f"Page {p['page']} (image only)", "include": False,
                          "scale": p.get("scale"), "scale_detected": None, "marks": 0, "note": "scanned image – skipped"})
             continue
-        data = dxf_engine.extract(dxf_engine.load(p["dxf"]))
+        data = dxf_engine.extract_bytes(p["dxf"])
         marks = dxf_engine.find_bar_marks(data["prims"])
         kind, title = classify(p, len(marks))
         o = ov.get(p["page"], {})

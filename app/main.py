@@ -497,7 +497,7 @@ def beme_document(body: dict = Body(...)):
     pages = bdoc.pages_from_upload(raw)
     ov = {str(k): dict(v) for k, v in (body.get("overrides") or {}).items()}
     scales = body.get("scales") or {}
-    sample = [dxf_engine.extract(dxf_engine.load(p["dxf"]))["prims"] for p in pages[:14] if p.get("dxf")]
+    sample = [dxf_engine.extract_bytes(p["dxf"])["prims"] for p in pages[:14] if p.get("dxf")]
     if prota_set.is_prota_style(sample):
         for k, v in scales.items():
             if v:
