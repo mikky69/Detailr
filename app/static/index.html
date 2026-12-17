@@ -36,17 +36,18 @@
       <div class="section-title">1 · Drawing</div>
       <div class="drop" id="det-drop"><b>Drop a DWG, DXF or PDF here</b>or click to browse (ProtaStructure, AutoCAD, Revit exports, vector PDFs)</div>
       <input type="file" id="det-file" accept=".dxf,.dwg,.pdf" hidden>
-      <div class="btn-row"><button class="btn small" id="det-sample">Sample beam detail (DXF)</button><button class="btn small" id="det-sample-set">Sample drawing set (PDF)</button></div>
+      <div class="btn-row"><button class="btn small" id="det-sample">Sample beam detail (DXF)</button><button class="btn small" id="det-sample-set">Sample drawing set (PDF)</button><button class="btn small" id="det-sample-prota">Sample Prota-style export (DXF)</button></div>
       <div id="det-fileinfo" class="small muted"></div><div id="det-pdfopts"></div>
 
       <div class="section-title">2 · Sheet &amp; standard</div>
-      <div class="field"><label>Sheet size</label><select id="det-sheet"><option>A0</option><option selected>A1</option><option>A2</option><option>A3</option><option>A4</option></select></div>
+      <div class="field"><label>Sheet size</label><select id="det-sheet"><option value="auto" selected>Auto (smallest that fits)</option><option>A0</option><option>A1</option><option>A2</option><option>A3</option><option>A4</option></select></div>
       <div class="field"><label>Scale</label><select id="det-scale"><option value="auto">Auto-fit</option></select></div>
       <div class="field"><label>Drawing title</label><input type="text" id="det-title" value="Reinforcement details"></div>
       <div class="field"><label>Drawing No.</label><input type="text" id="det-no" value="S-101"></div>
       <div class="field"><label>Revision</label><input type="text" id="det-rev" value="A"></div>
       <div class="field"><label>Status</label><select id="det-status"><option>FOR APPROVAL</option><option>PRELIMINARY</option><option>FOR CONSTRUCTION</option><option>AS BUILT</option></select></div>
       <div class="section-title">3 · Clean-up rules</div>
+      <label class="check" id="det-relayout-row"><input type="checkbox" id="det-relayout" checked> <span><b>Re-lay out at standard scales</b> – each view re-plotted on its own (sections 1:10/1:20, elevations 1:25/1:50), 2.5 mm text, exported frame replaced</span></label>
       <label class="check"><input type="checkbox" id="det-fillet" checked> Redraw bars with code bend radii</label>
       <div class="field"><label>Default bar Ø (if unknown)</label><select id="det-bardia"><option>10</option><option>12</option><option selected>16</option><option>20</option><option>25</option></select></div>
       <label class="check"><input type="checkbox" id="det-fit" checked> Snap text to ISO 3098 heights</label>
@@ -64,6 +65,7 @@
       <div class="toolbar">
         <div class="tgroup"><button id="det-fit-view">⤢ Fit</button><button id="det-zin">＋</button><button id="det-zout">－</button></div>
         <div class="tgroup"><button id="det-toggle-raw" class="">Show original</button></div>
+        <div class="tgroup" id="det-viewmode" style="display:none"><button data-m="layout" class="on">📄 Standard sheet</button><button data-m="model">Model space</button></div>
       </div>
       <canvas class="view2d" id="det-canvas"></canvas>
       <div class="statusbar" id="det-status-bar">No drawing loaded</div>
@@ -72,6 +74,8 @@
     <aside class="side right">
       <div class="section-title">Layers <span class="small muted">role → line weight</span></div>
       <div class="tablewrap" style="max-height:220px"><table class="grid" id="det-layers"><thead><tr><th></th><th></th><th>Layer</th><th>Role</th></tr></thead><tbody></tbody></table></div>
+      <div id="det-layout-box" style="display:none"><div class="section-title">Sheet layout <span class="small muted" id="det-layout-sum"></span></div>
+      <div class="tablewrap" style="max-height:200px"><table class="grid" id="det-layout"><thead><tr><th>View</th><th>Type</th><th>Scale</th><th>Drawn at</th></tr></thead><tbody></tbody></table></div></div>
       <div class="section-title">Engineering review <span class="small muted" id="det-rev-counts"></span></div>
       <div id="det-issues-list" class="small"><span class="muted">Load a drawing – Detailr fixes drawing faults and checks the detailing against the code.</span></div>
       <div class="section-title">Bar bending schedule (BS 8666) <button class="btn small" id="det-bbs-add">+ Row</button></div>
@@ -155,7 +159,22 @@
       <div id="ds-pkg" class="small"></div>
       <div class="btn-row"><button class="btn accent" id="ds-pdf">⬇ Calculation sheets (PDF)</button><button class="btn small" id="ds-clear">Clear</button></div>
     </aside>
-    <div class="result" id="ds-result"><div class="empty"><div><div class="big">🧮</div>Pick an element on the left. Results update as you type.</div></div></div>
+    <div class="result">
+      <div class="ask" id="ds-ask">
+        <div class="ask-row"><span class="ask-ic">✦</span>
+          <textarea id="ds-ask-text" rows="2" placeholder="Tell Detailr what to design – e.g. 230x450 cantilever beam, 3 m projection, 12 kN/m dead, 5 kN/m imposed, C20/25, Y16 top"></textarea>
+          <button class="btn primary" id="ds-ask-go">Design it</button></div>
+        <div class="ask-ex small"><span class="muted">Try:</span>
+          <button data-ex="230x450 cantilever beam, 3 m projection, 12 kN/m dead, 5 kN/m imposed, C20/25, Y16 top bars">Cantilever beam</button>
+          <button data-ex="Pad footing for a 300x300 column, 800 kN dead and 300 kN imposed, bearing capacity 150 kN/m2">Pad footing</button>
+          <button data-ex="Column 230x450, 3.3 m high, 900 kN dead 400 kN live, Y16 bars">RC column</button>
+          <button data-ex="150 thick slab 4 x 5.5 m, residential, finishes 1.2 kN/m2, Y12 bars">Floor slab</button>
+          <button data-ex="Steel beam 7.5 m span carrying 18 kN/m dead and 10 kN/m imposed, S355">Steel beam</button>
+          <button data-ex="Balcony slab 1.5 m projection 175 thick">Balcony</button></div>
+        <div id="ds-ask-out"></div>
+      </div>
+      <div id="ds-result"><div class="empty"><div><div class="big">🧮</div>Describe what you want above and press <b>Design it</b>,<br>or pick an element on the left. Results update as you type.</div></div></div>
+    </div>
   </section>
 
   <!-- ======================= BEME ======================= -->
@@ -204,7 +223,7 @@
 
 <!-- modals -->
 <div class="modal-bg" id="modal-pdf"><div class="modal"><header><h3 id="pdf-title">PDF</h3><div><a class="btn small" id="pdf-download" download>⬇ Download</a> <button class="btn small" data-close>Close</button></div></header><div class="body"><iframe id="pdf-frame"></iframe></div></div></div>
-<div class="modal-bg" id="modal-project"><div class="modal narrow"><header><h3>Project &amp; title block</h3><button class="btn small" data-close>Close</button></header><div class="body" id="project-form"></div></div></div>
+<div class="modal-bg" id="modal-project"><div class="modal narrow"><header><h3>Project &amp; title block</h3><button class="btn small" data-close>Close</button></header><div class="body"><div id="project-form"></div><div id="project-logo" style="margin-top:12px"></div></div></div></div>
 <div class="modal-bg" id="modal-bills"><div class="modal"><header><h3>Bills of Engineering Measurement &amp; Evaluation</h3><button class="btn small" data-close>Close</button></header><div class="body" id="bills-body"></div></div></div>
 <div class="toast" id="toast"></div>
 

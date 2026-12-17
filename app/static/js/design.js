@@ -1,4 +1,5 @@
-import { $, $$, state, api, apiBlob, toast, showPdf, buildForm, readForm, esc, fmt, utilColor, onCodeChange, debounce, reportInfo } from "./common.js";
+import { $, $$, state, api, apiBlob, toast, showPdf, buildForm, readForm, esc, fmt, utilColor, onCodeChange, debounce, reportInfo, setCode } from "./common.js";
+import * as rebar3d from "./rebar3d.js";
 
 const steelOpts = (fams) => () => fams.flatMap((f) => (state.meta.steel[f] || []).map((n) => [n, n]));
 const conc = () => state.meta.concrete_grades.map((g) => [g, state.code === "BS" ? `${g} (fcu ${g.split("/")[1]})` : g]);
@@ -99,6 +100,9 @@ export function init() {
   host.innerHTML = ELEMENTS.map((g) => `<div class="grp">${g.grp}</div>` + g.items.map((it) => `<button data-id="${it.id}"><span style="width:18px;text-align:center">${it.icon}</span>${it.name}</button>`).join("")).join("");
   host.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => select(b.dataset.id)));
   $("#ds-run").addEventListener("click", run);
+  $("#ds-ask-go").addEventListener("click", ask);
+  $("#ds-ask-text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } });
+  $$("#ds-ask .ask-ex button").forEach((b) => b.addEventListener("click", () => { $("#ds-ask-text").value = b.dataset.ex; ask(); }));
   $("#ds-opt").addEventListener("click", optimise);
   $("#ds-add").addEventListener("click", () => { if (S.last) { S.pkg.push(S.last); renderPkg(); toast("Added to calculation package"); } });
   $("#ds-clear").addEventListener("click", () => { S.pkg = []; renderPkg(); });
@@ -108,6 +112,28 @@ export function init() {
 }
 
 function find(id) { for (const g of ELEMENTS) for (const it of g.items) if (it.id === id) return it; }
+
+// ---------------------------------------------------------------- design from a typed request
+async function ask() {
+  const text = $("#ds-ask-text").value.trim();
+  if (!text) { $("#ds-ask-text").focus(); return; }
+  const btn = $("#ds-ask-go"); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>';
+  try {
+    const r = await api("/api/design-prompt", { text, code: state.code });
+    if (r.code && r.code !== state.code) setCode(r.code);
+    const el = r.form_element || r.element;
+    if (!find(el)) throw new Error("That element can't be designed from a prompt yet.");
+    S.values[el] = { ...(S.values[el] || {}), ...r.form_params };
+    select(el);
+    const chip = (t, cls) => `<span class="chip ${cls}">${esc(t)}</span>`;
+    $("#ds-ask-out").innerHTML = `<div class="ask-res">
+      <div><b>Understood</b> ${r.understood.map((t) => chip(t, "ok")).join("")}</div>
+      ${r.assumed.length ? `<div><b>Assumed</b> ${r.assumed.map((t) => chip(t, "warn")).join("")}</div>` : ""}
+      ${r.warnings.length ? `<div>${r.warnings.map((t) => chip("⚠ " + t, "bad")).join("")}</div>` : ""}
+      ${r.section ? `<div><b>Lightest passing section:</b> ${esc(r.section)}</div>` : ""}
+      <div class="small muted">All values are now in the form on the left – change any of them and the design updates.</div></div>`;
+  } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = "Design it"; }
+}
 
 function select(id) {
   S.el = find(id);
@@ -181,12 +207,14 @@ function render(r) {
         ${(r.warnings || []).map((w) => `<div class="card" style="border-color:#f3c3c3;background:#fff7f7;color:#8a1c1c">⚠ ${esc(w)}</div>`).join("")}
       </div>
       <div>
+        ${rebar3d.has3d(r) ? `<div class="card"><h4>3D reinforcement</h4><div id="ds-3d"></div></div>` : ""}
         ${sketch(r) ? `<div class="card"><h4>Section</h4><div class="sketch">${sketch(r)}</div></div>` : ""}
         ${outputs ? `<div class="card"><h4>Result / detailing</h4>${outputs}</div>` : ""}
         ${ptCard}
       </div>
     </div>
     <div class="card"><h4>Calculation</h4><div class="steps">${r.steps.map(esc).join("\n")}</div></div>`;
+  if (rebar3d.has3d(r)) rebar3d.show($("#ds-3d"), r).catch((e) => console.warn("3D view", e));
 }
 
 // ------------------------------------------------------------------ sketches

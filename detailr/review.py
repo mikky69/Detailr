@@ -266,7 +266,19 @@ def dimension_mismatches(doc, k: float = 1.0) -> list[dict]:
             val = float(m.group(0))
             if meas > 0 and abs(val - meas) / meas > 0.01 and abs(val * 1000 - meas) / meas > 0.01:
                 p = d.dxf.get("defpoint")
-                out.append({"text": txt, "measured": meas, "pos": [p.x * k, p.y * k] if p else None})
+                out.append({"text": txt, "measured": meas, "val": val, "pos": [p.x * k, p.y * k] if p else None})
     except Exception:
         pass
-    return out
+    # Detail views drawn ENLARGED (Prota, Orion… draw sections ×2.5 next to a 1:50 elevation) show the
+    # real size on purpose: several dimensions sharing one standard ratio is a scaled view, not an error.
+    STD = (1.25, 2, 2.5, 4, 5, 10, 0.5, 0.4, 0.25, 0.2, 0.1)
+    def ratio(o):
+        return o["measured"] / o["val"] if o["val"] else 0
+    keep = []
+    for o in out:
+        r = ratio(o)
+        same = sum(1 for q in out if r and abs(ratio(q) - r) <= 0.02 * r)
+        if any(abs(r - f) <= 0.02 * f for f in STD) and same >= 2:
+            continue
+        keep.append(o)
+    return keep

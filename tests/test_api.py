@@ -136,3 +136,40 @@ def test_review_and_all_pages():
     assert any("link spacing" in i["title"] for i in j["review"]["issues"])
     r = c.post("/api/dxf/export", json={"file_id": "sample:drawing_set.pdf", "options": {"all_pages": True, "sheet": "A3"}})
     assert r.status_code == 200 and r.content[:4] == b"%PDF"
+
+
+def test_relayout_prota_style_export():
+    """Prota-style DWG/DXF: frame removed, enlarged sections recognised, standard scales chosen."""
+    j = c.post("/api/dxf/preview", json={"file_id": "sample:prota_style.dxf"}).json()
+    L = j["layout"]
+    assert L["frames_removed"] >= 1 and L["harvested"].get("project") == "TERRACE DUPLEX"
+    v = {x["title"]: x for x in L["views"]}
+    assert v["SECTION 1-1"]["enlarged"] == 2.5 and v["SECTION 1-1"]["scale"] == "1:10"
+    assert v["B1 (230x450)"]["kind"] == "elevation" and v["B1 (230x450)"]["enlarged"] is None
+    assert not [i for i in j["review"]["issues"] if i["severity"] in ("error", "warning")]
+    marks = [p["s"] for p in j["layout_prims"] if p.get("layer") == "_SECTION-MARK" and p["t"] == "text"]
+    assert sorted(marks) == ["1", "1", "2", "2"], "each section is marked on the elevation"
+    r = c.post("/api/dxf/export", json={"file_id": "sample:prota_style.dxf", "options": {"sheet": "auto"}})
+    assert r.status_code == 200 and r.content[:4] == b"%PDF"
+
+
+def test_logo_in_title_block():
+    import base64, io
+    from PIL import Image
+    b = io.BytesIO(); Image.new("RGB", (60, 20), (200, 80, 20)).save(b, "PNG")
+    logo = "data:image/png;base64," + base64.b64encode(b.getvalue()).decode()
+    r = c.post("/api/dxf/export", json={"file_id": "sample:beam_detail.dxf", "title": {"logo": logo}, "options": {"sheet": "A3"}})
+    assert r.status_code == 200 and b"/Image" in r.content
+
+
+def test_design_from_prompt():
+    r = c.post("/api/design-prompt", json={"text": "230x450 cantilever beam, 3 m projection, 12 kN/m dead, 5 kN/m imposed, C20/25, Y16 top"}).json()
+    p = r["form_params"]
+    assert r["element"] == "rc-beam" and p["support"] == "cant" and p["span"] == 3 and p["qk"] == 5 and p["top_dia"] == "16"
+    assert r["result"]["inputs"]["M_hog"] > 100
+    r = c.post("/api/design-prompt", json={"text": "gk = 12 kN/m qk=6 kN/m beam 5m span 225x450"}).json()
+    assert r["form_params"]["qk"] == 6
+    r = c.post("/api/design-prompt", json={"text": "pad footing for a 300x300 column, 800 kN dead 300 kN imposed, bearing 150"}).json()
+    assert r["element"] == "pad-footing" and r["form_params"]["Gk"] == 800 and r["result"]["status"]
+    r = c.post("/api/design-prompt", json={"text": "steel beam 7.5 m span 18 kN/m dead 10 kN/m imposed S355"}).json()
+    assert r["section"].startswith("UB")

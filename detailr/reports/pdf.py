@@ -49,7 +49,17 @@ class _Doc(BaseDocTemplate):
         c.rect(15 * mm, h - 22 * mm, w - 30 * mm, 10 * mm, fill=1, stroke=0)
         c.setFillColor(colors.white)
         c.setFont(BOLD, 10)
-        c.drawString(18 * mm, h - 18.5 * mm, (i.get("firm") or "Detailr").upper())
+        fx = 18 * mm
+        from ..titleblock import logo_reader, draw_logo
+        img = logo_reader(i.get("logo"))
+        if img:
+            try:
+                draw_logo(c, img, 15.8 * mm, h - 21.2 * mm, 26 * mm, 8.4 * mm)
+                fx = 44 * mm
+            except Exception:
+                pass
+        c.setFillColor(colors.white)
+        c.drawString(fx, h - 18.5 * mm, (i.get("firm") or "Detailr").upper())
         c.setFont(REG, 8)
         c.drawRightString(w - 18 * mm, h - 18.5 * mm, self.rtitle)
         c.setFillColor(colors.black)

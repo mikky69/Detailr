@@ -14,12 +14,13 @@ export const state = {
 export function onCodeChange(fn) { state.listeners.push(fn); }
 export function setCode(c) {
   state.code = c; localStorage.setItem("detailr.code", c);
+  document.querySelectorAll("#codeswitch button").forEach((x) => x.classList.toggle("active", x.dataset.code === c));
   state.listeners.forEach((f) => f(c));
 }
 export function saveProject() { localStorage.setItem("detailr.project", JSON.stringify(state.project)); }
 export function reportInfo() {
   const p = state.project;
-  return { firm: p.firm, project: p.project, job_no: p.job_no, by: p.drawn_by, checked: p.checked_by, date: p.date };
+  return { firm: p.firm, project: p.project, job_no: p.job_no, by: p.drawn_by, checked: p.checked_by, date: p.date, logo: p.logo || "" };
 }
 
 let toastTimer;

@@ -202,7 +202,7 @@ DRAWING = {
 
 # Layer-name keywords -> drawing role (used when re-styling DXF content)
 LAYER_ROLES = [
-    (("REBAR", "REINF", "BAR", "S-REIN", "STEEL-R", "DONATI"), "rebar"),
+    (("REBAR", "REINF", "BAR", "S-REIN", "STEEL-R", "DONATI", "STIRRUP", "LINK", "ETRIYE", "TIES"), "rebar"),
     (("DIM", "ANNO-DIM"), "dim"),
     (("TEXT", "NOTE", "ANNO", "LABEL", "TITLE", "MARK"), "text"),
     (("HID", "DASH"), "hidden"),

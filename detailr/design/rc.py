@@ -290,8 +290,8 @@ def beam(code="BS", b=300, h=600, cover=30, link=10, grade=None, fy=None, fyv=No
             R.warnings.append("Cantilever: anchor the top bars into the back span or support at least a full tension "
                               "lap/anchorage length beyond the face, and check the back span against uplift/overturning.")
     R.outputs["reinforcement"] = out
-    R.outputs["detail"] = {"b": b, "h": h, "cover": cover, "bottom": out.get("bottom (sagging)", {}).get("label", f"2{L}12"),
-                           "top": out.get("top (hogging)", {}).get("label", f"2{L}12"),
+    R.outputs["detail"] = {"b": b, "h": h, "cover": cover, "bottom": out.get("bottom (sagging)", {}).get("label", f"2{L}{(bot or (12,))[0]}"),
+                           "top": out.get("top (hogging)", {}).get("label", f"2{L}{(top or (12,))[0]}"),
                            "links": out.get("links", {}).get("label", f"{L}8@200")}
     return R
 
@@ -313,7 +313,7 @@ def slab(code="BS", lx=4.0, ly=6.0, h=175, cover=25, grade=None, fy=None, gk=5.0
     n = (1.4 * gk + 1.6 * qk) if code == "BS" else (1.35 * gk + 1.5 * qk)
     d = h - cover - 6
     R = DesignResult("rc-slab", code, f"RC slab {lx}×{ly} m, h = {h}",
-                     inputs={"lx": lx, "ly": ly, "h": h, "gk": gk, "qk": qk, "support": support})
+                     inputs={"lx": lx, "ly": ly, "h": h, "gk": gk, "qk": qk, "support": support, "cover": cover})
     R.step(f"Design load n = {n:.2f} kN/m² (gk = {gk}, qk = {qk}); d = {d:.0f} mm")
     _grade_note(R, code, c)
     ratio = ly / lx
@@ -438,7 +438,7 @@ def column(code="BS", b=300, h=300, cover=35, link=8, grade=None, fy=None, N=120
     L = _letter(code)
     R = DesignResult("rc-column", code, title or f"RC column {b}×{h}",
                      inputs={"b": b, "h": h, "N": N, "Mx": Mx, "My": My, "lex": lex, "ley": ley, "grade": grade,
-                             "braced": braced})
+                             "braced": braced, "cover": cover})
     Mx, My = abs(Mx), abs(My)
     Ac = b * h
     _grade_note(R, code, c)
@@ -534,7 +534,7 @@ def pad_footing(code="BS", col_b=300, col_h=300, Gk=600.0, Qk=300.0, M=0.0, q_al
     Ns = Gk + Qk
     Nu = (1.4 * Gk + 1.6 * Qk) if code == "BS" else (1.35 * Gk + 1.5 * Qk)
     R = DesignResult("pad-footing", code, f"Pad footing under {col_b}×{col_h} column",
-                     inputs={"Gk": Gk, "Qk": Qk, "M": M, "q_allow": q_allow, "grade": grade})
+                     inputs={"Gk": Gk, "Qk": Qk, "M": M, "q_allow": q_allow, "grade": grade, "col_b": col_b, "col_h": col_h, "cover": cover})
     _grade_note(R, code, c)
     A = 1.1 * Ns / q_allow
     B = math.sqrt(A / ratio)
@@ -631,7 +631,7 @@ def strip_footing(code="BS", wall_t=225, Gk=60.0, Qk=20.0, q_allow=100.0, grade=
     req = max(f["As"], 0.0013 * 1000 * hh)
     sp = choose_spacing(req, dias=_dias(bar_dia, (10, 12, 16)), smax=250)
     R = DesignResult("strip-footing", code, f"Strip footing under {wall_t} mm wall",
-                     inputs={"Gk": Gk, "Qk": Qk, "q_allow": q_allow, "wall_t": wall_t})
+                     inputs={"Gk": Gk, "Qk": Qk, "q_allow": q_allow, "wall_t": wall_t, "cover": cover})
     _grade_note(R, code, c)
     R.step(f"Width B = {B} mm, thickness h = {hh} mm; qu = {qu:.1f} kN/m², M = {M:.1f} kN·m/m")
     R.add("Bearing (SLS)", "BS 8004" if code == "BS" else "EN 1997-1", 1.1 * Ns / (B / 1000), q_allow, "kN/m²")

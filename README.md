@@ -66,3 +66,30 @@ Detailr bundles LibreDWG-web (GPL-3.0) for DWG conversion, three.js (MIT), Liber
 * Default BEME prices are indicative for Nigeria (Dec 2026). Cement, 12 mm rebar and 0.55 mm long-span sheets follow published market guides; **all other prices are placeholders – enter your own quotations**.
 * Design checks implement the main clauses of each code with stated simplifications (see the clause references on every check). Results must be reviewed by a competent, registered engineer before issue.
 * Section properties are computed from nominal dimensions (agree with the Blue Book to ~1–2 %).
+
+
+## Re-laying out exported detail drawings (ProtaStructure, Orion, Tekla…)
+
+Exported DWG/DXF detail drawings usually hold every view in one model space: the beam elevation at true
+size, the cross-sections drawn *enlarged* beside it, and the program's own frame and title block, all plotted
+at one scale, so the sections come out tiny. With **Re-lay out at standard scales** ticked (Detailing tab, on by
+default for DWG/DXF), Detailr:
+
+1. removes the exported frame(s) and title block (the project and drawing title are carried into ours),
+2. splits the drawing into views (elevations, sections, details, notes, schedules),
+3. finds each view's true size from its own dimension figures (an enlarged section is recognised),
+4. re-plots each view at a standard scale (sections 1:10/1:20, elevations 1:25/1:50, plans 1:100…),
+5. sets text to ISO 3098 heights (2.5 mm text, 5 mm titles), and puts a title and "SCALE 1:x" under every view,
+6. packs the views onto the smallest sheet that fits (or the sheet you choose).
+
+PDF exports are left as they are (with review clouds stamped on). ProtaStructure PDFs draw dimension text
+as lines, so true sizes can't be read from them; export DWG from Prota for re-layout.
+
+## Company logo
+Project & title block → **Upload logo** (PNG/JPG). It appears in every drawing title block, calculation sheet and BEME header.
+
+## Member design: type what you want
+Type a request such as *"230x450 cantilever beam, 3 m projection, 12 kN/m dead, 5 kN/m imposed, C20/25, Y16 top"* and press
+**Design it**. Detailr fills in the form, designs the member and lists what it understood and what it assumed.
+The parser is rule-based and works offline. RC beams, columns, slabs and footings show a **3D reinforcement view**:
+drag to rotate, scroll to zoom, a section-cut slider and a concrete on/off toggle.

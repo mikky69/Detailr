@@ -1,4 +1,4 @@
-import { $, state, api, apiBlob, prepareFile, pdfOptions, ACCEPT_RE, toast, showPdf, download, PanZoom, drawPrims, busy, esc, fmt, onCodeChange, debounce } from "./common.js";
+import { $, $$, state, api, apiBlob, prepareFile, pdfOptions, ACCEPT_RE, toast, showPdf, download, PanZoom, drawPrims, busy, esc, fmt, onCodeChange, debounce } from "./common.js";
 
 const ROLES = ["outline", "rebar", "dim", "text", "hidden", "centre", "hatch", "default"];
 const S = { src: null, fileId: null, name: "", data: null, roles: {}, hidden: new Set(), colors: {}, bbs: [], raw: false };
@@ -13,10 +13,11 @@ export function init() {
   drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); });
   file.addEventListener("change", () => file.files[0] && loadFile(file.files[0]));
   $("#det-sample").addEventListener("click", () => { S.src = { file_id: "sample:beam_detail.dxf" }; S.fileId = 1; S.name = "beam_detail.dxf (sample)"; S.roles = {}; S.hidden.clear(); S.colors = {}; preview(true); });
+  $("#det-sample-prota").addEventListener("click", () => { S.src = { file_id: "sample:prota_style.dxf" }; S.fileId = 1; S.name = "prota_style.dxf (sample)"; S.roles = {}; S.hidden.clear(); S.colors = {}; S.mode = "layout"; preview(true); });
   $("#det-sample-set").addEventListener("click", () => { S.src = { file_id: "sample:drawing_set.pdf", pdf_page: 6 }; S.fileId = 1; S.name = "drawing_set.pdf (sample)"; S.roles = {}; S.hidden.clear(); S.colors = {}; preview(true); });
   const sc = $("#det-scale");
   (state.meta.scales || []).forEach((s) => sc.insertAdjacentHTML("beforeend", `<option value="${s}">1:${s}</option>`));
-  $("#det-fit-view").addEventListener("click", () => S.data && pz.fit(S.data.extents));
+  $("#det-fit-view").addEventListener("click", () => S.data && fitView());
   $("#det-zin").addEventListener("click", () => zoom(1.25));
   $("#det-zout").addEventListener("click", () => zoom(0.8));
   $("#det-toggle-raw").addEventListener("click", (e) => { S.raw = !S.raw; e.target.classList.toggle("on", S.raw); e.target.textContent = S.raw ? "Show cleaned" : "Show original"; preview(false); });
@@ -45,17 +46,40 @@ async function preview(refit) {
   busy("#det-busy", true);
   try {
     const d = await api("/api/dxf/preview", { ...S.src, layer_roles: S.roles, code: state.code,
+      relayout: $("#det-relayout").checked, sheet: $("#det-sheet").value,
       fillet: !S.raw && $("#det-fillet").checked, autofix: !S.raw && $("#det-autofix").checked, bar_dia: Number($("#det-bardia").value) });
     S.data = d;
     pdfOptions($("#det-pdfopts"), S.src, d.source, () => preview(true));
     $("#det-allpages-row").style.display = d.source && d.source.pages > 1 ? "flex" : "none";
     if (refit || !S.bbs.length) S.bbs = d.bbs || [];
-    renderLayers(); renderIssues(); renderBBS();
+    renderLayers(); renderIssues(); renderBBS(); renderLayout();
     $("#det-fileinfo").innerHTML = `<b>${esc(S.name)}</b><br>${d.count} entities · ${Object.keys(d.layers).length} layers · ${d.source && d.source.source === "pdf" ? "from PDF" : S.src.kind === "dwg" ? "from DWG" : "DXF " + esc(d.dxfversion)}` +
       "";
     $("#det-export").disabled = false;
-    if (refit) pz.fit(d.extents); else pz.redraw();
+    if (refit) fitView(); else pz.redraw();
   } catch (e) { toast(e.message, true); } finally { busy("#det-busy", false); }
+}
+
+const showLayout = () => S.data && S.data.layout_prims && S.mode !== "model" && $("#det-relayout").checked;
+
+function fitView() {
+  if (showLayout()) {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const p of S.data.layout_prims) if (p.layer === "_sheet" && p.pts) for (const [x, y] of p.pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    pz.fit([x0, y0, x1, y1]);
+  } else pz.fit(S.data.extents);
+}
+
+function renderLayout() {
+  const L = S.data.layout, ok = L && L.views && S.data.layout_prims;
+  $("#det-viewmode").style.display = ok ? "" : "none";
+  $("#det-layout-box").style.display = ok && $("#det-relayout").checked ? "" : "none";
+  $("#det-relayout-row").style.display = S.data.source && S.data.source.source === "pdf" ? "none" : "";
+  if (!ok) return;
+  $("#det-layout-sum").textContent = `${L.views.length} views · ${L.sheets} × ${L.sheet}` + (L.frames_removed ? " · exported frame removed" : "");
+  $("#det-layout tbody").innerHTML = L.views.map((v) => `<tr><td title="${esc(v.title)}">${esc(v.title.length > 18 ? v.title.slice(0, 17) + "…" : v.title)}</td><td>${esc(v.kind)}</td><td><b>${esc(v.scale)}</b></td>
+    <td class="small muted">${v.enlarged ? "×" + v.enlarged + " enlarged" : v.kind === "notes" || v.kind === "table" ? "–" : "true size"}</td></tr>`).join("");
+  if (L.harvested && L.harvested.drawing && $("#det-title").value === "Reinforcement details") $("#det-title").value = L.harvested.drawing;
 }
 
 function draw(ctx, pz) {
@@ -66,6 +90,15 @@ function draw(ctx, pz) {
     return;
   }
   const mono = $("#det-mono").checked;
+  if (showLayout()) {   // the re-laid-out sheet, in paper millimetres
+    ctx.fillStyle = "#eef1f6"; ctx.fillRect(0, 0, pz.w, pz.h);
+    for (const p of S.data.layout_prims) if (p.layer === "_sheet" && p.pts && p.hex === "#9aa5b6") {
+      const [ax, ay] = pz.toScreen(p.pts[0][0], p.pts[2][1]), [bx, by] = pz.toScreen(p.pts[2][0], p.pts[0][1]);
+      ctx.fillStyle = "#fff"; ctx.fillRect(ax, ay, bx - ax, by - ay);
+    }
+    drawPrims(ctx, pz, S.data.layout_prims.filter((p) => !S.hidden.has(p.layer)).map((p) => S.colors[p.layer] ? { ...p, hex: S.colors[p.layer] } : p), { byLayer: true, mono });
+    return;
+  }
   drawPrims(ctx, pz, S.data.prims.filter((p) => !S.hidden.has(p.layer)).map((p) => S.colors[p.layer] ? { ...p, hex: S.colors[p.layer] } : p),
     { byLayer: true, mono });
   for (const it of (S.data.review || {}).issues || []) {
@@ -163,7 +196,7 @@ async function exportPdf() {
     const title = { ...p, drawing: $("#det-title").value, sheet_no: $("#det-no").value, revision: $("#det-rev").value, status: $("#det-status").value };
     const blob = await apiBlob("/api/dxf/export", {
       ...S.src, code: state.code, title, layer_roles: S.roles, hidden_layers: [...S.hidden], layer_colors: S.colors, bbs: S.bbs,
-      options: { sheet: $("#det-sheet").value, scale: $("#det-scale").value, mono: $("#det-mono").checked, fit_text: $("#det-fit").checked,
+      options: { relayout: $("#det-relayout").checked, sheet: $("#det-sheet").value, scale: $("#det-scale").value, mono: $("#det-mono").checked, fit_text: $("#det-fit").checked,
         fillet: $("#det-fillet").checked, autofix: $("#det-autofix").checked, dims: $("#det-dims").checked, bbs: $("#det-bbs").checked, issues: $("#det-issues").checked,
         all_pages: $("#det-allpages-row").style.display !== "none" && $("#det-allpages").checked,
         bar_dia: Number($("#det-bardia").value) },
@@ -173,3 +206,8 @@ async function exportPdf() {
 }
 
 $("#det-mono").addEventListener("change", () => pz.redraw());
+$$("#det-viewmode button").forEach((b) => b.addEventListener("click", () => {
+  S.mode = b.dataset.m; $$("#det-viewmode button").forEach((x) => x.classList.toggle("on", x === b)); fitView();
+}));
+$("#det-relayout").addEventListener("change", () => { renderLayout(); fitView(); });
+$("#det-sheet").addEventListener("change", () => S.fileId && $("#det-relayout").checked && preview(false).then(() => fitView()));

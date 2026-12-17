@@ -124,7 +124,7 @@ def frame_lines(path):
     doc.saveas(path)
 
 
-if __name__ == "__main__" and "--set" not in sys.argv:
+if __name__ == "__main__" and "--set" not in sys.argv and "--prota" not in sys.argv:
     out = sys.argv[1] if len(sys.argv) > 1 else HERE
     beam_detail(os.path.join(out, "beam_detail.dxf"))
     house_plan(os.path.join(out, "house_plan.dxf"))
@@ -231,3 +231,118 @@ def drawing_set(path):
 if __name__ == "__main__" and "--set" in sys.argv:
     drawing_set(os.path.join(HERE, "drawing_set.pdf"))
     print("drawing_set.pdf written")
+
+
+# ------------------------------------------------------------------ Prota-style export
+def prota_style(path):
+    """Mimics a ProtaStructure DWG export: one model space at 1:1 mm, sections drawn ENLARGED
+    (x2.5) beside the elevation, small text, a sheet frame + title block, notes and a schedule."""
+    doc = ezdxf.new("R2010", setup=True)
+    doc.header["$INSUNITS"] = 4
+    for n, col in (("BEAM", 7), ("REBAR", 1), ("STIRRUP", 3), ("DIMENSION", 2), ("TEXT", 7), ("AXIS", 8), ("FRAME", 7)):
+        doc.layers.add(n, color=col)
+    m = doc.modelspace()
+    dim_style = doc.dimstyles.new("PROTA")
+    dim_style.dxf.dimtxt = 60; dim_style.dxf.dimasz = 40; dim_style.dxf.dimexe = 30; dim_style.dxf.dimexo = 30
+    dim_style.dxf.dimgap = 15; dim_style.dxf.dimdec = 0
+
+    def L(a, b, layer): m.add_line(a, b, dxfattribs={"layer": layer})
+    def T(s, p, h=60, layer="TEXT", rot=0): m.add_text(s, dxfattribs={"layer": layer, "height": h, "insert": p, "rotation": rot})
+    def D(p1, p2, base, angle=0, k=1.0, text=None):
+        if k != 1.0:   # enlarged view: show the real size, like Prota
+            text = str(round(math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / k))
+        d = m.add_linear_dim(base=base, p1=p1, p2=p2, angle=angle, dimstyle="PROTA",
+                             text=text or "<>", dxfattribs={"layer": "DIMENSION"})
+        d.render()
+
+    # frame: A1 sheet at 1:50 → 42050 x 29700
+    W, H = 42050, 29700
+    m.add_lwpolyline([(0, 0), (W, 0), (W, H), (0, H)], close=True, dxfattribs={"layer": "FRAME"})
+    m.add_lwpolyline([(1000, 500), (W - 500, 500), (W - 500, H - 500), (1000, H - 500)], close=True, dxfattribs={"layer": "FRAME"})
+    tb = (W - 9500, 500)
+    m.add_lwpolyline([tb, (W - 500, 500), (W - 500, 4500), (W - 9500, 4500)], close=True, dxfattribs={"layer": "FRAME"})
+    for y in (1500, 2500, 3500):
+        L((W - 9500, y), (W - 500, y), "FRAME")
+    for s, y in (("PROJECT: TERRACE DUPLEX", 3800), ("DRAWING: GROUND FLOOR BEAMS", 2800), ("DRAWN BY: ----  CHECKED BY: ----", 1800), ("SCALE 1:50   DATE: 12/2026", 800)):
+        T(s, (W - 9300, y), 150)
+
+    # ---- beam elevation B1 (2 spans), true size, origin (3000, 18000)
+    x0, y0 = 3000, 18000
+    cols = [0, 4230, 7960]
+    hb = 450
+    L((x0 - 115, y0), (x0 + 7960 + 115, y0), "BEAM"); L((x0 - 115, y0 + hb), (x0 + 7960 + 115, y0 + hb), "BEAM")
+    for cx in cols:
+        for dx in (-115, 115):
+            L((x0 + cx + dx, y0 - 600), (x0 + cx + dx, y0 + hb + 400), "BEAM")
+        L((x0 + cx, y0 - 900), (x0 + cx, y0 + hb + 900), "AXIS")
+    for i, cx in enumerate(cols):
+        m.add_circle((x0 + cx, y0 + hb + 1150), 220, dxfattribs={"layer": "AXIS"})
+        T("ABC"[i], (x0 + cx - 50, y0 + hb + 1110), 120, "AXIS")
+    c = 40
+    m.add_lwpolyline([(x0 - 60, y0 + hb - c - 300), (x0 - 60, y0 + hb - c), (x0 + 7960 + 60, y0 + hb - c), (x0 + 7960 + 60, y0 + hb - c - 300)], dxfattribs={"layer": "REBAR"})
+    m.add_lwpolyline([(x0 - 60, y0 + c + 300), (x0 - 60, y0 + c), (x0 + 7960 + 60, y0 + c), (x0 + 7960 + 60, y0 + c + 300)], dxfattribs={"layer": "REBAR"})
+    for xs in range(150, 7900, 200):
+        if any(abs(xs - cx) < 140 for cx in cols):
+            continue
+        L((x0 + xs, y0 + c), (x0 + xs, y0 + hb - c), "STIRRUP")
+    D((x0 + cols[0], y0), (x0 + cols[1], y0), (x0, y0 - 700))
+    D((x0 + cols[1], y0), (x0 + cols[2], y0), (x0, y0 - 700))
+    D((x0 + cols[0], y0), (x0 + cols[2], y0), (x0, y0 - 1100))
+    D((x0 + 7960 + 115, y0), (x0 + 7960 + 115, y0 + hb), (x0 + 7960 + 500, y0), angle=90)
+    T("2Y16(TT)", (x0 + 1500, y0 + hb + 120), 50); T("2Y16(BB)", (x0 + 1500, y0 - 180), 50)
+    T("19x1Y10-200", (x0 + 1100, y0 + hb / 2 - 25), 50); T("17x1Y10-200", (x0 + 5300, y0 + hb / 2 - 25), 50)
+    T("B1 (230x450)", (x0 + 3000, y0 - 1700), 100)
+
+    # ---- sections drawn at 2.5x real size (as Prota does)
+    k = 2.5
+    def section(ox, oy, label, top, bot):
+        bw, bh = 230 * k, 450 * k
+        m.add_lwpolyline([(ox, oy), (ox + bw, oy), (ox + bw, oy + bh), (ox, oy + bh)], close=True, dxfattribs={"layer": "BEAM"})
+        cc = 40 * k
+        m.add_lwpolyline([(ox + cc, oy + cc), (ox + bw - cc, oy + cc), (ox + bw - cc, oy + bh - cc), (ox + cc, oy + bh - cc)], close=True, dxfattribs={"layer": "STIRRUP"})
+        for xx in (ox + cc + 20 * k, ox + bw - cc - 20 * k):
+            m.add_circle((xx, oy + bh - cc - 20 * k), 8 * k, dxfattribs={"layer": "REBAR"})
+            m.add_circle((xx, oy + cc + 20 * k), 8 * k, dxfattribs={"layer": "REBAR"})
+        D((ox, oy), (ox + bw, oy), (ox, oy - 250), k=k)
+        D((ox + bw, oy), (ox + bw, oy + bh), (ox + bw + 250, oy), angle=90, k=k)
+        T(top, (ox + bw + 450, oy + bh - 100), 50); T(bot, (ox + bw + 450, oy + 60), 50)
+        T("Y10-200", (ox + bw + 450, oy + bh / 2), 50)
+        T(label, (ox + 100, oy - 750), 100)
+    section(13500, 18000, "SECTION 1-1", "2Y16(TT)", "2Y16(BB)")
+    section(17500, 18000, "SECTION 2-2", "2Y16(TT)", "3Y16(BB)")
+
+    # ---- column section CT-1 450x230 at 2.5x
+    ox, oy = 22500, 18000
+    bw, bh = 450 * k, 230 * k
+    m.add_lwpolyline([(ox, oy), (ox + bw, oy), (ox + bw, oy + bh), (ox, oy + bh)], close=True, dxfattribs={"layer": "BEAM"})
+    cc = 40 * k
+    m.add_lwpolyline([(ox + cc, oy + cc), (ox + bw - cc, oy + cc), (ox + bw - cc, oy + bh - cc), (ox + cc, oy + bh - cc)], close=True, dxfattribs={"layer": "STIRRUP"})
+    for xx in (ox + cc + 20 * k, ox + bw / 2, ox + bw - cc - 20 * k):
+        for yy in (oy + cc + 20 * k, oy + bh - cc - 20 * k):
+            m.add_circle((xx, yy), 8 * k, dxfattribs={"layer": "REBAR"})
+    D((ox, oy), (ox + bw, oy), (ox, oy - 250), k=k)
+    D((ox + bw, oy), (ox + bw, oy + bh), (ox + bw + 250, oy), angle=90, k=k)
+    T("6Y16", (ox + bw + 450, oy + bh - 80), 50); T("Y10-150", (ox + bw + 450, oy + 40), 50)
+    T("COLUMN CT-1", (ox + 100, oy - 750), 100)
+
+    # ---- notes
+    for i, s in enumerate(["NOTES:", "1. ALL DIMENSIONS ARE IN MILLIMETRES.", "2. CONCRETE GRADE C25/30.",
+                           "3. COVER TO LINKS 25 mm.", "4. LAPS 40 x BAR DIAMETER."]):
+        T(s, (3000, 9000 - i * 160), 80)
+
+    # ---- small bar schedule table
+    tx, ty = 14000, 9000
+    rows = [("MEMBER", "BAR", "NO.", "LENGTH"), ("B1", "Y16", "4", "8390"), ("B1", "Y10", "36", "1270"), ("CT-1", "Y16", "6", "3600")]
+    for r in range(len(rows) + 1):
+        L((tx, ty - r * 300), (tx + 4800, ty - r * 300), "TEXT")
+    for cx in (0, 1200, 2400, 3600, 4800):
+        L((tx + cx, ty), (tx + cx, ty - len(rows) * 300), "TEXT")
+    for r, row in enumerate(rows):
+        for j, s in enumerate(row):
+            T(s, (tx + j * 1200 + 100, ty - r * 300 - 200), 60)
+    T("BAR SCHEDULE", (tx, ty + 250), 100)
+    doc.saveas(path)
+
+
+if __name__ == "__main__" and "--prota" in sys.argv:
+    prota_style(os.path.join(HERE, "prota_style.dxf"))

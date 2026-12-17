@@ -34,6 +34,7 @@ class TitleInfo:
     standard: str = "BS"
     sheet_size: str = "A3"
     logo_path: str | None = None
+    logo: str = ""            # data URL (data:image/png;base64,...) uploaded in the app
     accent: str = "#1b3a6b"
     notes: list = field(default_factory=list)
     revisions: list = field(default_factory=list)   # [{"rev","date","desc","by"}]
@@ -43,6 +44,34 @@ class TitleInfo:
     def from_dict(cls, d: dict) -> "TitleInfo":
         known = {k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__}
         return cls(**known)
+
+
+def logo_reader(src):
+    """ImageReader for a data URL / base64 string / file path, or None."""
+    if not src:
+        return None
+    try:
+        import base64, io as _io
+        from reportlab.lib.utils import ImageReader
+        if src.startswith("data:"):
+            src = src.split(",", 1)[1]
+            return ImageReader(_io.BytesIO(base64.b64decode(src)))
+        if len(src) > 260:
+            return ImageReader(_io.BytesIO(base64.b64decode(src)))
+        return ImageReader(src)
+    except Exception:
+        return None
+
+
+def draw_logo(c, img, x, y, w, h, pad=0.8 * mm):
+    """Logo on a white plate, aspect kept, centred."""
+    from reportlab.lib.colors import white as _w
+    c.saveState()
+    c.setFillColor(_w); c.roundRect(x, y, w, h, 1 * mm, fill=1, stroke=0)
+    iw, ih = img.getSize()
+    k = min((w - 2 * pad) / iw, (h - 2 * pad) / ih)
+    c.drawImage(img, x + (w - iw * k) / 2, y + (h - ih * k) / 2, iw * k, ih * k, mask="auto")
+    c.restoreState()
 
 
 def _text(c, x, y, s, size=7, bold=False, color=black, align="left"):
@@ -108,14 +137,14 @@ def draw_frame(c, w, h, t: TitleInfo, notes_panel=True):
     c.setFillColor(acc)
     c.rect(x0, y0 + bh - fb, bw, fb, fill=1, stroke=0)
     tx = x0 + 3 * mm
-    if t.logo_path:
+    img = logo_reader(t.logo or t.logo_path)
+    if img:
         try:
-            c.drawImage(t.logo_path, x0 + 2 * mm, y0 + bh - fb + 1 * mm, width=18 * mm, height=fb - 2 * mm,
-                        preserveAspectRatio=True, mask="auto")
-            tx = x0 + 22 * mm
+            draw_logo(c, img, x0 + 1.2 * mm, y0 + bh - fb + 1.0 * mm, 34 * mm, fb - 2.0 * mm)
+            tx = x0 + 37.5 * mm
         except Exception:
             pass
-    _text(c, tx, y0 + bh - 6 * mm, t.firm.upper(), _fit(c, t.firm.upper(), bw - 30 * mm, 11, True), True, white)
+    _text(c, tx, y0 + bh - 6 * mm, t.firm.upper(), _fit(c, t.firm.upper(), x0 + bw - 30 * mm - tx, 11, True), True, white)
     if t.firm_address:
         _text(c, tx, y0 + bh - 9.5 * mm, t.firm_address, 6, False, white)
     # status stamp at right of band

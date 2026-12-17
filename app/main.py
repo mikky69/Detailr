@@ -208,11 +208,12 @@ def _prepare_sheet(dxf_bytes, body, code, meta=None):
     if hidden:
         s["prims"] = [p for p in s["prims"] if p["layer"] not in hidden]
     opts = body.get("options", body)
-    if pa:   # Prota sheets: bends are already drawn and red lines are dimensions
+    if pa and (meta or {}).get("source") == "pdf":   # Prota PDF sheets: bends are drawn, red lines are dimensions
         for p in s["prims"]:
             if p.get("role") == "rebar":
                 p["role"] = "dim"
     n = dxf_engine.apply_bend_radii(s["prims"], code, float(opts.get("bar_dia", 16))) if (opts.get("fillet", True) and not pa) else 0
+    s["_meta"] = meta or {}
     s["filleted"] = n
     s["review"] = drev.run(s, code, fix=opts.get("autofix", True), filleted=n, prota_page=pa)
     return s
@@ -224,8 +225,31 @@ def dxf_preview(body: dict = Body(...)):
     data, meta = _load(body=body)
     s = _prepare_sheet(data, body, code, meta)
     s["source"] = meta
+    if body.get("relayout", True) and (meta or {}).get("source") != "pdf":
+        from detailr import relayout
+        try:
+            lp, lay = relayout.preview(s["prims"], body.get("sheet") or "auto", code)
+            s["layout"] = lay
+            s["layout_prims"] = _round_prims(lp)
+        except Exception as e:      # never block the preview
+            s["layout"] = {"error": str(e)}
+    s.pop("_meta", None)
     s["prims"] = _slim(s["prims"])
     return s
+
+
+def _round_prims(prims, nd=1):
+    out = []
+    for p in prims[:40000]:
+        q = {k: v for k, v in p.items() if k in ("t", "role", "layer", "hex", "closed", "s", "align", "rot", "h", "w")}
+        if "pts" in p:
+            q["pts"] = [[round(x, nd), round(y, nd)] for x, y in p["pts"]]
+        if "c" in p:
+            q["c"] = [round(p["c"][0], nd), round(p["c"][1], nd)]; q["r"] = round(p["r"], 2)
+        if "p" in p:
+            q["p"] = [round(p["p"][0], nd), round(p["p"][1], nd)]
+        out.append(q)
+    return out
 
 
 @app.post("/api/dxf/export")
@@ -236,7 +260,10 @@ def dxf_export(body: dict = Body(...)):
     scale = opts.get("scale")
     scale = float(scale) if scale not in (None, "", "auto") else None
     raw = _raw(body.get("file_id"), body)
-    kw = dict(sheet=opts.get("sheet", "A1"), mono=opts.get("mono", True), fit_text=opts.get("fit_text", True),
+    sheet_opt = opts.get("sheet", "A1")
+    if sheet_opt in (None, "", "auto") and not (opts.get("relayout", True) and converters.sniff(_raw(body.get("file_id"), body)) != "pdf"):
+        opts["sheet"] = sheet_opt = "A3" if converters.sniff(_raw(body.get("file_id"), body)) == "pdf" else "A1"
+    kw = dict(sheet=sheet_opt if sheet_opt not in (None, "", "auto") else "A1", mono=opts.get("mono", True), fit_text=opts.get("fit_text", True),
               fillet_bars=False, overall_dims=opts.get("dims", True), review_marks=opts.get("issues", True))
     if converters.sniff(raw) == "pdf" and opts.get("keep_original", True):
         pages = converters.pdf_document(raw, scales=body.get("scales"))
@@ -321,6 +348,13 @@ def dxf_export(body: dict = Body(...)):
     rows = body.get("bbs")
     if rows is not None:
         rows = [dxf_engine.finish_bbs_row({**r, "recalc": r.get("recalc", False)}) for r in rows]
+    if opts.get("relayout", True) and (meta or {}).get("source") != "pdf":
+        from detailr import relayout
+        pdf, lay = relayout.render_pdf(s["prims"], info, sheet=sheet_opt, family=code, mono=opts.get("mono", False),
+                                       issues=s["review"]["issues"] if opts.get("issues", True) else None,
+                                       bbs_rows=rows if rows is not None else s.get("bbs"),
+                                       include_bbs=opts.get("bbs", True))
+        return _pdf(pdf, f"{info.sheet_no or 'drawing'}.pdf")
     pdf = sheet.compose_pdf(s, info, scale=scale, include_bbs=opts.get("bbs", True), bbs_rows=rows,
                             review=s["review"]["issues"] if opts.get("issues", True) else None, filleted=s["filleted"],
                             default_bar_dia=float(opts.get("bar_dia", 16)), **kw)
@@ -398,6 +432,19 @@ def _clean(params: dict) -> dict:
             v = v.strip().lower() == "true"
         out[k] = v
     return out
+
+
+@app.post("/api/design-prompt")
+def design_prompt(body: dict = Body(...)):
+    """Plain-English design request → element, inputs (shown back to the user) and the design result."""
+    from detailr.design import prompt as dprompt
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(422, "Type what you want designed, e.g. '230x450 beam, 5 m span, 15 kN/m dead, 8 kN/m imposed'")
+    try:
+        return dprompt.run(text, body.get("code", "BS"), DESIGN)
+    except TypeError as e:
+        raise HTTPException(422, f"Could not design that: {e}")
 
 
 @app.post("/api/design/{element}")
