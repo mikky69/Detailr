@@ -310,11 +310,47 @@ async def dxf_export_direct(payload: str = Form(...)):
     file (works where scripted downloads are blocked, e.g. some phones and locked-down PCs)."""
     import json as _json
     r = dxf_export(_json.loads(payload))
-    r.headers["Content-Disposition"] = r.headers["Content-Disposition"].replace("inline;", "attachment;")
+    cd = r.headers.get("content-disposition", "")
+    if cd.startswith("inline;"):
+        r.headers["content-disposition"] = "attachment;" + cd[len("inline;"):]
     return r
 
 
 def _dxf_export(body: dict):
+    if (body.get("options") or {}).get("format") == "dxf":
+        return _dxf_export_cad(body)
+    return _dxf_export_pdf(body)
+
+
+def _dxf_export_cad(body: dict):
+    """The approval sheet as DXF: re-laid-out views (DWG/DXF sources) or the redrawn sheet (PDF sources),
+    with section marks, link hooks, title block, review clouds and bar schedule on standard layers."""
+    from detailr import relayout
+    code = standards.code(body.get("code", "BS"))
+    opts = dict(body.get("options", {}))
+    info = TitleInfo.from_dict({**body.get("title", {}), "standard": code})
+    data, meta = _load(body=body)
+    s = _prepare_sheet(data, body, code, meta)
+    rows = body.get("bbs")
+    if rows is not None:
+        rows = [dxf_engine.finish_bbs_row({**r, "recalc": r.get("recalc", False)}) for r in rows]
+    rows = rows if rows is not None else s.get("bbs")
+    issues = s["review"]["issues"] if opts.get("issues", True) else None
+    sheet_opt = opts.get("sheet", "auto")
+    name = f"{info.sheet_no or 'drawing'}.dxf"
+    if opts.get("relayout", True) and (meta or {}).get("source") != "pdf":
+        out, lay = relayout.render_pdf(s["prims"], info, sheet=sheet_opt, family=code, mono=opts.get("mono", False),
+                                       issues=issues, bbs_rows=rows, include_bbs=opts.get("bbs", True), fmt="dxf")
+        if lay["views"]:
+            return _dxf(out, name)
+    out = sheet.compose_pdf({"prims": s["prims"]}, info, scale=opts.get("scale") or s.get("scale"),
+                            sheet=sheet_opt if sheet_opt not in (None, "", "auto") else "A1", mono=opts.get("mono", False),
+                            fit_text=opts.get("fit_text", True), fillet_bars=False, include_bbs=opts.get("bbs", True),
+                            bbs_rows=rows, review=issues, fmt="dxf")
+    return _dxf(out, name)
+
+
+def _dxf_export_pdf(body: dict):
     code = standards.code(body.get("code", "BS"))
     opts = body.get("options", {})
     info = TitleInfo.from_dict({**body.get("title", {}), "standard": code})
@@ -524,6 +560,36 @@ def design(element: str, params: dict = Body(...)):
     if r is None:
         raise HTTPException(422, "No result")
     return r if isinstance(r, dict) else r.to_dict()
+
+
+def _dxf(data: bytes, name: str) -> Response:
+    if len(data) > MAX_RESPONSE:
+        raise HTTPException(413, f"The DXF is {len(data) / 1048576:.1f} MB – over the 4.5 MB the online server can send back. Export fewer pages at a time.")
+    return Response(data, media_type="application/dxf",
+                    headers={"Content-Disposition": f'attachment; {_safe_name(name)}', "Cache-Control": "no-store"})
+
+
+@app.post("/api/design-detail")
+def design_detail(body: dict = Body(...)):
+    """Standard RC detail drawing (elevation/plan, sections, call-ups, BBS) from a Member-design result,
+    as PDF (fmt=pdf) or DXF (fmt=dxf)."""
+    from detailr import rc_detail, relayout
+    res = body.get("result") or {}
+    fmt = body.get("fmt", "pdf")
+    try:
+        S = rc_detail.build(res, member=body.get("member"), family=body.get("code") or res.get("code"))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    info = TitleInfo.from_dict({**body.get("title", {}), "standard": S.family})
+    names = {"rc-beam": "BEAM", "rc-column": "COLUMN", "pad-footing": "PAD FOOTING", "rc-slab": "SLAB", "strip-footing": "STRIP FOOTING"}
+    member = body.get("member") or {"rc-beam": "B1", "rc-column": "C1", "pad-footing": "F1", "rc-slab": "S1", "strip-footing": "SF1"}[res["element"]]
+    if not body.get("title", {}).get("drawing"):
+        info.drawing = f"{names[res['element']]} {member} – REINFORCEMENT DETAILS"
+    info.sheet_size = body.get("sheet", "auto")
+    data, lay = relayout.render_pdf(S.p, info, sheet=body.get("sheet", "auto"), family=S.family, mono=body.get("mono", False),
+                                    bbs_rows=S.rows, include_bbs=True, fmt=fmt)
+    fname = f"{info.sheet_no or 'D-01'}_{names[res['element']].replace(' ', '_')}_{member}"
+    return _dxf(data, fname + ".dxf") if fmt == "dxf" else _pdf(data, fname + ".pdf")
 
 
 @app.post("/api/design-report")

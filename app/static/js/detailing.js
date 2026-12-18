@@ -23,7 +23,8 @@ export function init() {
   $("#det-zout").addEventListener("click", () => zoom(0.8));
   $("#det-toggle-raw").addEventListener("click", (e) => { S.raw = !S.raw; e.target.classList.toggle("on", S.raw); e.target.textContent = S.raw ? "Show cleaned" : "Show original"; preview(false); });
   ["#det-fillet", "#det-bardia", "#det-autofix"].forEach((id) => $(id).addEventListener("change", () => preview(false)));
-  $("#det-export").addEventListener("click", exportPdf);
+  $("#det-export").addEventListener("click", () => exportPdf("pdf"));
+  $("#det-export-dxf").addEventListener("click", () => exportPdf("dxf"));
   $("#det-bbs-add").addEventListener("click", () => { S.bbs.push({ member: "", mark: String(S.bbs.length + 1).padStart(2, "0"), type: state.code === "EC" ? "H" : "Y", dia: 12, n_members: 1, n_each: 1, shape: "00", A: 1000, B: 0, C: 0, D: 0, E: 0, length: 0 }); recalc(); });
   $("#det-bbs-recalc").addEventListener("click", () => recalc(true));
   $("#det-bbs-xlsx").addEventListener("click", async () => { try { download(await apiBlob("/api/bbs/xlsx", S.bbs), "bar_bending_schedule.xlsx"); } catch (e) { toast(e.message, true); } });
@@ -57,7 +58,7 @@ async function preview(refit) {
     $("#det-status-bar").textContent = `${S.name || "Drawing"} · ${S.data.count} entities` + (S.data.layout && S.data.layout.views ? ` · ${S.data.layout.views.length} views on ${S.data.layout.sheets} × ${S.data.layout.sheet}` : "");
     $("#det-fileinfo").innerHTML = `<b>${esc(S.name)}</b><br>${d.count} entities · ${Object.keys(d.layers).length} layers · ${d.source && d.source.source === "pdf" ? "from PDF" : S.src.kind === "dwg" ? "from DWG" : "DXF " + esc(d.dxfversion)}` +
       "";
-    $("#det-export").disabled = false;
+    $("#det-export").disabled = false; $("#det-export-dxf").disabled = false;
     if (refit) { mFocus("view-detailing", 1); requestAnimationFrame(() => fitView()); } else pz.redraw();
   } catch (e) { toast(e.message, true); } finally { busy("#det-busy", false); }
 }
@@ -210,11 +211,14 @@ function expStatus(html, kind = "") {
   el.className = "export-status " + kind; el.innerHTML = html; el.style.display = html ? "" : "none";
 }
 
-async function exportPdf() {
+async function exportPdf(fmt) {
   if (!S.fileId) { toast("Load a drawing first", true); return; }
-  const btn = $("#det-export"); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Composing sheet…';
+  const dxf = fmt === "dxf";
+  const btn = dxf ? $("#det-export-dxf") : $("#det-export"); const label = btn.textContent;
+  btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${dxf ? "Writing DXF…" : "Composing sheet…"}`;
   const { title, body } = exportBody();
-  const filename = `${title.sheet_no || "drawing"}_${(title.drawing || "").replace(/\W+/g, "_")}.pdf`;
+  if (dxf) body.options.format = "dxf";
+  const filename = `${title.sheet_no || "drawing"}_${(title.drawing || "").replace(/\W+/g, "_")}.${dxf ? "dxf" : "pdf"}`;
   const t0 = Date.now();
   const tick = setInterval(() => expStatus(`⏳ Composing the PDF on the server… ${Math.round((Date.now() - t0) / 1000)} s`), 1000);
   expStatus("⏳ Composing the PDF on the server…");
@@ -228,24 +232,33 @@ async function exportPdf() {
       throw new Error(msg);
     }
     const blob = await r.blob();
-    if (!blob.size || blob.type.indexOf("pdf") < 0) throw new Error("The server did not send a PDF back.");
-    showPdf(blob, `${title.sheet_no} – ${title.drawing}`, filename);
-    const url = $("#pdf-open").href;
-    expStatus(`✔ <b>Saved:</b> ${esc(filename)} (${(blob.size / 1048576).toFixed(2)} MB) · <a href="${url}" target="_blank" rel="noopener">Open</a> ·
-      <a href="${url}" download="${esc(filename)}">Download again</a> · <a href="#" data-direct>Didn't save? Direct download</a>`, "ok");
+    if (!blob.size) throw new Error("The server sent back an empty file.");
+    let url;
+    if (dxf) {
+      url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+      toast(`DXF saved – open it in AutoCAD, BricsCAD or ProtaStructure (Save As DWG if you need a .dwg)`);
+    } else {
+      if (blob.type.indexOf("pdf") < 0) throw new Error("The server did not send a PDF back.");
+      showPdf(blob, `${title.sheet_no} – ${title.drawing}`, filename);
+      url = $("#pdf-open").href;
+    }
+    expStatus(`✔ <b>Saved:</b> ${esc(filename)} (${(blob.size / 1048576).toFixed(2)} MB) · ${dxf ? "" : `<a href="${url}" target="_blank" rel="noopener">Open</a> · `}
+      <a href="${url}" download="${esc(filename)}">Download again</a> · <a href="#" data-direct="${dxf ? "dxf" : "pdf"}">Didn't save? Direct download</a>`, "ok");
   } catch (e) {
     const msg = e.name === "AbortError" ? "The server took longer than 5 minutes – export fewer pages at a time." : e.message;
-    expStatus(`✖ <b>PDF not created:</b> ${esc(msg)}<br><a href="#" data-direct>Try direct download</a> · <a href="#" data-retry>Try again</a>`, "bad");
+    expStatus(`✖ <b>${dxf ? "DXF" : "PDF"} not created:</b> ${esc(msg)}<br><a href="#" data-direct="${dxf ? "dxf" : "pdf"}">Try direct download</a> · <a href="#" data-retry="${dxf ? "dxf" : "pdf"}">Try again</a>`, "bad");
     toast(msg, true);
   } finally {
     clearInterval(tick); clearTimeout(guard);
-    btn.disabled = false; btn.textContent = "Generate PDF for approval";
+    btn.disabled = false; btn.textContent = label;
   }
 }
 
 // The browser saves the file itself: an ordinary form post to a hidden frame (no script download).
-function directDownload() {
+function directDownload(fmt) {
   const { body } = exportBody();
+  if (fmt === "dxf") body.options.format = "dxf";
   let fr = $("#det-dl-frame");
   if (!fr) { fr = document.createElement("iframe"); fr.id = "det-dl-frame"; fr.name = "det-dl-frame"; fr.style.display = "none"; document.body.appendChild(fr); }
   const f = document.createElement("form");
@@ -270,6 +283,6 @@ mountLogo($("#det-logo"), { compact: true });
 $("#det-edit-tb").addEventListener("click", () => $("#btn-project").click());
 
 $("#det-export-status").addEventListener("click", (e) => {
-  if (e.target.matches("[data-direct]")) { e.preventDefault(); directDownload(); }
-  if (e.target.matches("[data-retry]")) { e.preventDefault(); exportPdf(); }
+  if (e.target.matches("[data-direct]")) { e.preventDefault(); directDownload(e.target.dataset.direct); }
+  if (e.target.matches("[data-retry]")) { e.preventDefault(); exportPdf(e.target.dataset.retry); }
 });

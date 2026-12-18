@@ -94,7 +94,7 @@ const ELEMENTS = [
   ] },
 ];
 
-const S = { el: null, values: {}, last: null, pkg: [] };
+const S = { el: null, values: {}, last: null, pkg: [], member: {} };
 
 export function init() {
   const host = $("#ds-list");
@@ -113,6 +113,27 @@ export function init() {
 }
 
 function find(id) { for (const g of ELEMENTS) for (const it of g.items) if (it.id === id) return it; }
+
+// ---------------------------------------------------------------- detail drawings (PDF / DXF)
+const DETAILABLE = new Set(["rc-beam", "rc-column", "pad-footing", "rc-slab", "strip-footing"]);
+async function detailDrawing(r, fmt, btn) {
+  const label = btn.textContent; btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${fmt === "dxf" ? "Writing DXF…" : "Drawing…"}`;
+  try {
+    const p = state.project;
+    const body = { result: r, fmt, code: state.code, member: S.member[r.element] || undefined,
+      title: { firm: p.firm, project: p.project, client: p.client, job_no: p.job_no, drawn_by: p.drawn_by, checked_by: p.checked_by,
+               date: p.date, logo: p.logo || "", sheet_no: "D-01", revision: "A", status: "FOR APPROVAL" } };
+    const res = await fetch("/api/design-detail", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!res.ok) { let m = res.statusText; try { m = (await res.json()).detail || m; } catch (_) {} throw new Error(m); }
+    const blob = await res.blob();
+    const cd = res.headers.get("content-disposition") || "";
+    const fname = (/filename="([^"]+)"/.exec(cd) || [])[1] || `detail.${fmt}`;
+    if (fmt === "pdf") showPdf(blob, "Detail drawing", fname);
+    else { const u = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = u; a.download = fname; document.body.appendChild(a); a.click(); a.remove();
+           toast("DXF saved – open in AutoCAD / BricsCAD (Save As DWG if needed)"); }
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
 
 // ---------------------------------------------------------------- design from a typed request
 async function ask() {
@@ -213,10 +234,19 @@ function render(r) {
         ${sketch(r) ? `<div class="card"><h4>Section</h4><div class="sketch">${sketch(r)}</div></div>` : ""}
         ${outputs ? `<div class="card"><h4>Result / detailing</h4>${outputs}</div>` : ""}
         ${ptCard}
+        ${DETAILABLE.has(r.element) ? `<div class="card"><h4>Detail drawing</h4>
+          <div class="small muted" style="margin-bottom:8px">Standard RC detail to BS 8666 – ${r.element === "pad-footing" || r.element === "rc-slab" ? "plan" : "elevation"}, sections, bar marks, dimensions, title block and bar bending schedule.</div>
+          <div class="btn-row"><button class="btn primary" id="ds-detail-pdf">📐 Detail drawing (PDF)</button><button class="btn" id="ds-detail-dxf">⬇ DXF for CAD</button></div>
+          <div class="field" style="margin-top:8px"><label>Member mark</label><input type="text" id="ds-member" value="${esc(S.member[r.element] || "")}" placeholder="${{ "rc-beam": "B1", "rc-column": "C1", "pad-footing": "F1", "rc-slab": "S1", "strip-footing": "SF1" }[r.element]}"></div></div>` : ""}
       </div>
     </div>
     <div class="card"><h4>Calculation</h4><div class="steps">${r.steps.map(esc).join("\n")}</div></div>`;
   if (rebar3d.has3d(r)) rebar3d.show($("#ds-3d"), r).catch((e) => console.warn("3D view", e));
+  if (DETAILABLE.has(r.element)) {
+    $("#ds-member").addEventListener("change", (e) => (S.member[r.element] = e.target.value.trim()));
+    $("#ds-detail-pdf").addEventListener("click", (e) => detailDrawing(r, "pdf", e.currentTarget));
+    $("#ds-detail-dxf").addEventListener("click", (e) => detailDrawing(r, "dxf", e.currentTarget));
+  }
 }
 
 // ------------------------------------------------------------------ sketches

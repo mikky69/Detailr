@@ -192,3 +192,28 @@ def test_beme_scanned_pdf_explains():
     b = io.BytesIO(); Image.new("RGB", (800, 600), "white").save(b, "PDF")
     j = c.post("/api/beme/document", json={"file_gz": _gz(b.getvalue())}).json()
     assert any("scanned" in w for w in j["warnings"]) and not j["quantities"]
+
+
+def test_dxf_exports():
+    import io as _io, ezdxf
+    r = c.post("/api/dxf/export", json={"file_id": "sample:prota_style.dxf", "options": {"format": "dxf", "sheet": "auto"}})
+    assert r.status_code == 200
+    doc = ezdxf.read(_io.StringIO(r.content.decode()))
+    layers = {e.dxf.layer for e in doc.modelspace()}
+    assert {"S-CONC", "S-REBR", "S-DIMS", "S-ANNO-SECT", "S-SHEET-TTLB"} <= layers
+    assert any(e.dxftype() == "CIRCLE" for e in doc.modelspace())          # grid bubbles are circles
+    for el, kw in (("rc-beam", {"support": "cant", "span": 2.5, "gk": 12, "qk": 5}), ("rc-column", {}), ("pad-footing", {}),
+                   ("rc-slab", {}), ("strip-footing", {})):
+        res = c.post(f"/api/design/{el}", json=kw).json()
+        for fmt in ("pdf", "dxf"):
+            d = c.post("/api/design-detail", json={"result": res, "fmt": fmt})
+            assert d.status_code == 200 and len(d.content) > 5000, (el, fmt)
+
+
+def test_pdf_circles_not_diamonds():
+    from detailr.converters import _flatten
+    circle = [("m", (10, 0)), ("c", (10, 5.5), (5.5, 10), (0, 10)), ("c", (-5.5, 10), (-10, 5.5), (-10, 0)),
+              ("c", (-10, -5.5), (-5.5, -10), (0, -10)), ("c", (5.5, -10), (10, -5.5), (10, 0))]
+    (pts, closed), = _flatten(circle)
+    import math
+    assert len(pts) > 16 and all(abs(math.hypot(x, y) - 10) < 0.3 for x, y in pts)

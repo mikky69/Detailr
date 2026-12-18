@@ -89,6 +89,60 @@ def pdf_info(data: bytes) -> dict:
     return {"pages": n}
 
 
+def _flatten(path):
+    """PDF path operators → polylines, tracing Bézier curves properly. (Using only the curve end
+    points turned every circle – grid bubbles, bar dots – into a four-point diamond.)"""
+    if not path:
+        return []
+    subs, cur, start, closed = [], [], None, False
+
+    def flush():
+        nonlocal cur, closed
+        if len(cur) >= 2:
+            subs.append((cur, closed))
+        cur, closed = [], False
+
+    for seg in path:
+        op, pts = seg[0], list(seg[1:])
+        if op == "m":
+            flush(); cur = [pts[0]]; start = pts[0]
+        elif op == "l":
+            if not cur:
+                cur = [pts[0]]
+            else:
+                cur.append(pts[0])
+        elif op in ("c", "v", "y"):
+            p0 = cur[-1] if cur else pts[-1]
+            if op == "c":
+                c1, c2, p3 = pts[0], pts[1], pts[2]
+            elif op == "v":
+                c1, c2, p3 = p0, pts[0], pts[1]
+            else:
+                c1, c2, p3 = pts[0], pts[1], pts[1]
+            L = math.dist(p0, c1) + math.dist(c1, c2) + math.dist(c2, p3)
+            n = max(4, min(24, int(L / 1.2) + 4))
+            if not cur:
+                cur = [p0]
+            for k in range(1, n + 1):
+                t = k / n; u = 1 - t
+                cur.append((u ** 3 * p0[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t ** 3 * p3[0],
+                            u ** 3 * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t ** 3 * p3[1]))
+        elif op == "h":
+            if cur and start is not None and math.dist(cur[-1], start) > 1e-6:
+                cur.append(start)
+            closed = True
+            flush()
+        elif op == "re" and len(pts) >= 1:
+            flush()
+            if len(pts) == 2:
+                (x, y), (w, h) = pts
+            else:
+                x, y, w, h = pts[0][0], pts[0][1], 0, 0
+            subs.append(([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], True))
+    flush()
+    return subs
+
+
 def _walk_page(lay):
     """Collect (paths, texts, images) from one pdfminer LTPage. Coordinates in PDF points."""
     from pdfminer.layout import (LTChar, LTCurve, LTFigure, LTImage, LTLine, LTRect, LTTextContainer, LTTextLine)
@@ -122,17 +176,21 @@ def _walk_page(lay):
                     col = _hex(getattr(chars[0].graphicstate, "ncolor", None)) if chars else "000000"
                     texts.append((line.x0, line.y0, h * 0.72, rot, s, col))
             elif isinstance(o, (LTLine, LTRect, LTCurve)):
-                pts = list(getattr(o, "pts", []) or [])
-                if isinstance(o, LTRect) and len(pts) < 4:
-                    pts = [(o.x0, o.y0), (o.x1, o.y0), (o.x1, o.y1), (o.x0, o.y1)]
-                if len(pts) < 2:
-                    continue
                 stroke = bool(getattr(o, "stroke", True))
                 fill = bool(getattr(o, "fill", False))
                 lw = float(getattr(o, "linewidth", 0) or 0)
                 col = _hex(o.stroking_color if stroke else o.non_stroking_color)
-                closed = isinstance(o, LTRect) or (len(pts) > 2 and math.dist(pts[0], pts[-1]) < 0.01)
-                paths.append((pts, lw, col, stroke, fill, closed))
+                subs = _flatten(getattr(o, "original_path", None))
+                if not subs:      # older pdfminer: only the end points are known
+                    pts = list(getattr(o, "pts", []) or [])
+                    if isinstance(o, LTRect) and len(pts) < 4:
+                        pts = [(o.x0, o.y0), (o.x1, o.y0), (o.x1, o.y1), (o.x0, o.y1)]
+                    subs = [(pts, isinstance(o, LTRect))]
+                for pts, cl in subs:
+                    if len(pts) < 2:
+                        continue
+                    closed = cl or isinstance(o, LTRect) or (len(pts) > 2 and math.dist(pts[0], pts[-1]) < 0.01)
+                    paths.append((pts, lw, col, stroke, fill, closed))
             elif hasattr(o, "__iter__"):
                 walk(o)
 

@@ -416,6 +416,8 @@ def true_factor(v, prims):
 def view_kind(real_w, real_h, title=""):
     t = title.upper()
     big, small = max(real_w, real_h), min(real_w, real_h)
+    if re.search(r"\bELEVATION\b", t):
+        return "elevation"
     if re.search(r"\b(PLAN|LAYOUT)\b", t) or (small > 4000):
         return "plan"
     if re.search(r"\bSECTION|SECT\b|^\s*[A-Z0-9]{1,3}\s*[-–]\s*[A-Z0-9]{1,3}\s*$", t) and big <= 2500:
@@ -480,6 +482,12 @@ def analyse(prims, sheet="A1", family="BS", info: TitleInfo | None = None):
                 ti_i, title = first, "NOTES"
         v["title_idx"] = ti_i
         v["title"] = title
+        if ti_i is not None:        # the title is redrawn under the view – it must not size the view
+            bb = None
+            for i in v["geo"] + [t for t in v["text"] if t != ti_i]:
+                bb = _union(bb, _bbox(prims[i]))
+            if bb:
+                v["bbox"] = bb
         f, nv = (true_factor(v, prims) if v["class"] == "view" else (None, 0))
         v["factor"], v["votes"] = f, nv
     known = [(v["factor"], v["votes"]) for v in views if v["factor"]]
@@ -508,8 +516,8 @@ def analyse(prims, sheet="A1", family="BS", info: TitleInfo | None = None):
         v["real"] = (round(rw), round(rh))
         kind = view_kind(rw, rh, v["title"] or "")
         v["kind"] = kind
-        caps = {"section": (min(110, aw * 0.3), min(120, ah * 0.42)), "detail": (aw * 0.48, ah * 0.6),
-                "elevation": (aw * 0.98, ah * 0.5), "plan": (aw * 0.98, ah * 0.95)}[kind]
+        caps = {"section": (min(110, aw * 0.3), min(120, ah * 0.55)), "detail": (aw * 0.48, ah * 0.6),
+                "elevation": (aw * 0.98, ah * 0.62), "plan": (aw * 0.98, ah * 0.95)}[kind]
         # allow for the dimension/text around it
         bb = v["bbox"]
         fw, fh = (bb[2] - bb[0]) / f, (bb[3] - bb[1]) / f
@@ -709,6 +717,17 @@ def add_section_marks(views, prims):
         frames.append((e, fr, own, toks))
     if not frames:
         return
+    # drawings made by Detailr say where each section is cut ("cut" hints): use those exactly
+    hinted = set()
+    for e, fr, own, toks in frames:
+        for i in e["text"]:
+            lab = prims[i].get("cut")
+            if lab and any(section_label(sv["title"]) == lab for sv in secs) and lab not in hinted:
+                _draw_cut(e, prims, prims[i]["p"][0], fr, lab)
+                hinted.add(lab)
+    secs = [sv for sv in secs if section_label(sv["title"]) not in hinted]
+    if not secs:
+        return
     jobs = []
     for sv in secs:
         lab = section_label(sv["title"])
@@ -853,7 +872,7 @@ def best_sheet(prims, family="BS", info=None):
 
 
 def render_pdf(prims, info: TitleInfo, sheet="A1", family="BS", mono=False, issues=None, bbs_rows=None,
-               include_bbs=True, review_marks=True):
+               include_bbs=True, review_marks=True, fmt="pdf"):
     from .sheet import draw_prims, _cloud, _bbs_pages
     if sheet in (None, "", "auto"):
         sheet = best_sheet(prims, family, info)
@@ -867,7 +886,11 @@ def render_pdf(prims, info: TitleInfo, sheet="A1", family="BS", mono=False, issu
         if getattr(info, k, None) in ("", None, "Project name", "Drawing title", "S-01"):
             setattr(info, k, v)
     buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=(W * mm, H * mm))
+    if fmt == "dxf":
+        from .dxfcanvas import DxfCanvas
+        c = DxfCanvas((W * mm, H * mm))
+    else:
+        c = canvas.Canvas(buf, pagesize=(W * mm, H * mm))
     c.setTitle(f"{info.sheet_no} {info.drawing}")
     base_no = info.sheet_no
     dens = sorted({v["den"] for v in an["views"] if v.get("den")})
@@ -907,7 +930,9 @@ def render_pdf(prims, info: TitleInfo, sheet="A1", family="BS", mono=False, issu
             for t, it in zip(tl, items):
                 if (t.get("align") == "center" and len(t["s"].strip()) <= 3) or t.get("ph"):
                     it[4] = 0.0
+            from .dxfcanvas import role_layer, set_layer
             for t, it in zip(tl, items):
+                role_layer(c, "dim" if t.get("role") == "dim" else "text", t.get("layer", ""))
                 c.saveState()
                 c.translate(ox + t["p"][0] / k * mm, oy + t["p"][1] / k * mm + it[4] * mm)
                 c.rotate(t.get("rot") or 0)
@@ -920,7 +945,10 @@ def render_pdf(prims, info: TitleInfo, sheet="A1", family="BS", mono=False, issu
             # title + scale under the view (BS 8888 style: title underlined, scale beneath)
             tx = x * mm
             ty = (y - 6.5) * mm
+            if v["kind"] == "notes":            # "NOTES" heads its list
+                ty = (y + h + 3) * mm
             title = (v["title"] or "").upper()
+            set_layer(c, "S-ANNO-TTLV")
             c.setFillColor(black); c.setStrokeColor(black)
             c.setFont(BOLD, 5 * PT if v["kind"] in ("elevation", "plan") else 4 * PT)
             c.drawString(tx, ty, title)
@@ -948,7 +976,7 @@ def render_pdf(prims, info: TitleInfo, sheet="A1", family="BS", mono=False, issu
         _bbs_pages(c, info, bbs_rows or [], comments, W, H, family, notes=True)
     c.save()
     sm = summary(an, sheets); sm["sheet"] = sheet
-    return buf.getvalue(), sm
+    return (c.getvalue() if fmt == "dxf" else buf.getvalue()), sm
 
 
 def summary(an, sheets):

@@ -103,11 +103,13 @@ def draw_prims(c, prims, ox, oy, scale, family="BS", mono=True, fit_text=True, l
         p = c.beginPath(); p.rect(*clip); c.clipPath(p, stroke=0, fill=0)
     # draw order: hatch, default/outline, hidden, centre, dim, rebar, text
     order = {"hatch": 0, "default": 1, "outline": 2, "hidden": 3, "centre": 3, "dim": 4, "rebar": 5, "text": 6}
+    from .dxfcanvas import role_layer
     for pr in sorted(prims, key=lambda p: order.get(p.get("role", "default"), 1)):
         role = pr.get("role", "default")
         col = prim_color(pr, mono)
         if pr["t"] == "text":
             continue
+        role_layer(c, role, pr.get("layer", ""))
         lw = lws.get(role, lws["default"])
         if role == "rebar" and pr.get("w"):
             lw = max(lw, min(pr["w"] / scale, 1.2))
@@ -154,6 +156,7 @@ def draw_prims(c, prims, ox, oy, scale, family="BS", mono=True, fit_text=True, l
         if fit_text:
             hp = max(snap_text(hp, family), 1.8)
         col = prim_color(pr, mono)
+        role_layer(c, "text" if pr.get("role") != "dim" else "dim", pr.get("layer", ""))
         c.saveState()
         c.translate(X(pr["p"][0]), Y(pr["p"][1]))
         c.rotate(pr.get("rot", 0) or 0)
@@ -173,7 +176,7 @@ def draw_prims(c, prims, ox, oy, scale, family="BS", mono=True, fit_text=True, l
 
 def compose_pdf(data: dict, info: TitleInfo, scale=None, sheet="A1", mono=True, fit_text=True,
                 fillet_bars=True, overall_dims=True, include_bbs=True, bbs_rows=None, issues=None,
-                default_bar_dia=16.0, review=None, review_marks=True, filleted=0) -> bytes:
+                default_bar_dia=16.0, review=None, review_marks=True, filleted=0, fmt="pdf") -> bytes:
     """review: list of issue dicts from detailr.review.run – clouded on the sheet and listed with the BBS."""
     family = standards.code(info.standard)
     info.standard = family
@@ -183,7 +186,11 @@ def compose_pdf(data: dict, info: TitleInfo, scale=None, sheet="A1", mono=True, 
     filleted = (dxf_engine.apply_bend_radii(prims, family, default_bar_dia) if fillet_bars else 0) or filleted
     W, H = SHEETS.get(sheet, SHEETS["A1"])
     buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=(W * mm, H * mm))
+    if fmt == "dxf":
+        from .dxfcanvas import DxfCanvas
+        c = DxfCanvas((W * mm, H * mm))
+    else:
+        c = canvas.Canvas(buf, pagesize=(W * mm, H * mm))
     c.setTitle(f"{info.sheet_no} {info.drawing}")
     c.setAuthor(info.firm)
     c.setSubject(f"Detailr – {standards.CODES[family]['label']}")
@@ -232,12 +239,14 @@ def compose_pdf(data: dict, info: TitleInfo, scale=None, sheet="A1", mono=True, 
     if include_bbs and (bbs_rows or comments or small):
         _bbs_pages(c, info, bbs_rows or [], comments, W, H, family, notes=small)
     c.save()
-    return buf.getvalue()
+    return c.getvalue() if fmt == "dxf" else buf.getvalue()
 
 
 def _cloud(c, x, y, n, severity):
     """Revision cloud with a numbered tag (BS 8888 practice for marking changes / comments)."""
     col = HexColor("#c62828") if severity == "error" else HexColor("#e08a00")
+    if hasattr(c, "set_layer"):
+        c.set_layer("S-ANNO-REVS")
     R, k = 9 * mm, 12
     rs = R * math.sin(math.pi / k) * 1.15
     c.saveState()
@@ -277,6 +286,8 @@ def _bbs_pages(c, info, rows, issues, W, H, family, notes=False):
     info2.sheet_no = info.sheet_no + ("-BBS" if rows else "-N")
     info2.scale = "NTS"
     area = draw_frame(c, W * mm, H * mm, info2, notes_panel=False)
+    if hasattr(c, "set_layer"):
+        c.set_layer("S-ANNO-SCHD")
     x0, y0, x1, y1 = area
     y = y1 - 4 * mm
     c.setFont(BOLD, 10)

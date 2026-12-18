@@ -98,3 +98,11 @@ drag to rotate, scroll to zoom, a section-cut slider and a concrete on/off toggl
 On a screen under ~820 px wide each tab shows one panel at a time (e.g. Setup · Drawing · Review), the main
 tabs move to a bottom bar, drawings pan with one finger and zoom with two, and inputs are touch-sized.
 Generated PDFs are always saved to the device; on phones an **Open PDF** button opens them in the phone's viewer.
+
+## DXF output (for AutoCAD, BricsCAD, ProtaStructure)
+* **Detailing → Download DXF for CAD**: the approval sheet as DXF – every view at its standard scale, section
+  marks, link hooks, title block, review clouds and the bar bending schedule – on standard layers
+  (S-CONC, S-REBR, S-REBR-LINK, S-DIMS, S-TEXT, S-GRID, S-ANNO-SECT, S-ANNO-TTLV, S-ANNO-SCHD, S-SHEET-TTLB).
+  1 drawing unit = 1 mm on the sheet; several sheets sit side by side. Use *Save As DWG* in CAD if you need a .dwg.
+* **Member design → Detail drawing (PDF) / DXF for CAD** (RC beams incl. cantilevers, columns, slabs, pad and strip
+  footings): elevation or plan, sections, BS 8666 call-ups with bar marks, dimensions, notes and the schedule.

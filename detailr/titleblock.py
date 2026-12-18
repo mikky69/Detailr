@@ -94,6 +94,8 @@ def _fit(c, s, maxw, size, bold=False):
 
 
 def draw_frame(c, w, h, t: TitleInfo, notes_panel=True):
+    if hasattr(c, "set_layer"):
+        c.set_layer("S-SHEET-TTLB")
     big = w > 450 * mm
     ml = 20 * mm
     m = 10 * mm
