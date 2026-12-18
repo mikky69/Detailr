@@ -57,12 +57,26 @@ export async function upload(path, file, extra = {}) { // legacy (local server o
   return api(path, fd);
 }
 
+export const isMobile = () => window.matchMedia("(max-width: 820px), (pointer: coarse)").matches;
+
+// Every PDF is saved straight away (so it never "just loads"): phones can't show a PDF inside a
+// page, and some desktop browsers are set to download PDFs instead of showing them. A preview is
+// shown where the browser can; on phones a big "Open PDF" button opens it in the phone's viewer.
 export function showPdf(blob, title, filename) {
   const url = URL.createObjectURL(blob);
+  filename = (filename || "drawing.pdf").replace(/[^\w.\- ]+/g, "_");
+  const a = document.createElement("a"); a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
   $("#pdf-title").textContent = title;
-  $("#pdf-frame").src = url;
-  const a = $("#pdf-download"); a.href = url; a.download = filename;
+  const dl = $("#pdf-download"); dl.href = url; dl.download = filename;
+  const open = $("#pdf-open"); open.href = url;
+  const mobile = isMobile();
+  $("#pdf-frame").style.display = mobile ? "none" : "";
+  $("#pdf-mobile").style.display = mobile ? "" : "none";
+  $("#pdf-size").textContent = `${filename} · ${(blob.size / 1048576).toFixed(2)} MB`;
+  if (!mobile) $("#pdf-frame").src = url;
   openModal("#modal-pdf");
+  toast(`PDF saved to your downloads – ${filename}`);
 }
 export function download(blob, filename) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename;
@@ -127,17 +141,71 @@ export class PanZoom {
       if (!d.moved && this.onClick && e.target === canvas) this.onClick(this.toWorld(d.mx, d.my), e);
     });
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    this._touch(canvas);
+  }
+  // phones & tablets: one finger pans (or drags a node), two fingers pinch-zoom, a tap selects
+  _touch(canvas) {
+    canvas.style.touchAction = "none";
+    let t = null;
+    const at = (tt) => { const r = canvas.getBoundingClientRect(); return [tt.clientX - r.left, tt.clientY - r.top]; };
+    const fake = (tt) => ({ button: 0, clientX: tt.clientX, clientY: tt.clientY, shiftKey: false, ctrlKey: false, target: canvas, preventDefault() {} });
+    const startPinch = (e) => {
+      const [ax, ay] = at(e.touches[0]), [bx, by] = at(e.touches[1]);
+      const cx = (ax + bx) / 2, cy = (ay + by) / 2;
+      t = { mode: "pinch", d: Math.hypot(bx - ax, by - ay) || 1, cx, cy, s: this.s, w: this.toWorld(cx, cy), moved: true };
+    };
+    canvas.addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      if (e.touches.length >= 2) { if (t && t.drag && t.dragEnd) t.dragEnd(); startPinch(e); return; }
+      const tt = e.touches[0], [mx, my] = at(tt);
+      t = { mode: "pan", x: tt.clientX, y: tt.clientY, ox: this.ox, oy: this.oy, mx, my, moved: false, btn: 0, tt };
+      if (this.onDown) this.onDown(this.toWorld(mx, my), fake(tt), t);
+    }, { passive: false });
+    canvas.addEventListener("touchmove", (e) => {
+      e.preventDefault();
+      if (!t) return;
+      if (t.mode === "pinch" && e.touches.length >= 2) {
+        const [ax, ay] = at(e.touches[0]), [bx, by] = at(e.touches[1]);
+        const cx = (ax + bx) / 2, cy = (ay + by) / 2;
+        this.s = Math.max(1e-6, t.s * (Math.hypot(bx - ax, by - ay) / t.d));
+        this.ox = cx - t.w[0] * this.s; this.oy = this.yUp ? cy + t.w[1] * this.s : cy - t.w[1] * this.s;
+        this.redraw(); return;
+      }
+      if (t.mode !== "pan") return;
+      const tt = e.touches[0], dx = tt.clientX - t.x, dy = tt.clientY - t.y;
+      if (Math.abs(dx) + Math.abs(dy) > 8) t.moved = true;
+      if (t.drag) { t.drag(this.toWorld(...at(tt))); return; }
+      if (t.moved && this.panEnabled) { this.ox = t.ox + dx; this.oy = t.oy + dy; this.redraw(); }
+    }, { passive: false });
+    canvas.addEventListener("touchend", (e) => {
+      e.preventDefault();
+      if (!t) return;
+      if (e.touches.length === 1 && t.mode === "pinch") {   // lifted one finger: carry on panning
+        const tt = e.touches[0];
+        t = { mode: "pan", x: tt.clientX, y: tt.clientY, ox: this.ox, oy: this.oy, moved: true };
+        return;
+      }
+      if (e.touches.length) return;
+      const d = t; t = null;
+      if (d.drag && d.dragEnd) d.dragEnd();
+      if (d.mode === "pan" && !d.moved && this.onClick) this.onClick(this.toWorld(d.mx, d.my), fake(d.tt));
+    }, { passive: false });
   }
   resize() {
     const dpr = window.devicePixelRatio || 1, r = this.c.getBoundingClientRect();
     if (!r.width) return;
+    const wasHidden = !this.w;
     this.c.width = r.width * dpr; this.c.height = r.height * dpr; this.dpr = dpr; this.w = r.width; this.h = r.height;
+    // a fit asked for while the canvas was hidden (phone panels) is done now that it has a size
+    if (this._pendingFit || (wasHidden && this._lastFit)) { const e = this._pendingFit || this._lastFit; this._pendingFit = null; this.fit(e); return; }
     this.redraw();
   }
   toScreen(x, y) { return [this.ox + x * this.s, this.yUp ? this.oy - y * this.s : this.oy + y * this.s]; }
   toWorld(sx, sy) { return [(sx - this.ox) / this.s, this.yUp ? (this.oy - sy) / this.s : (sy - this.oy) / this.s]; }
   fit(ext, pad = 40) {
-    if (!ext || !this.w) return;
+    if (!ext) return;
+    this._lastFit = ext;
+    if (!this.w || !this.c.getBoundingClientRect().width) { this._pendingFit = ext; this.w = 0; return; }
     const [x0, y0, x1, y1] = ext, w = Math.max(x1 - x0, 1e-6), h = Math.max(y1 - y0, 1e-6);
     this.s = Math.min((this.w - 2 * pad) / w, (this.h - 2 * pad - 40) / h);
     this.ox = (this.w - w * this.s) / 2 - x0 * this.s;
@@ -163,7 +231,8 @@ export function drawPrims(ctx, pz, prims, { mono = false, colorBy = null, byLaye
     const st = ROLE_STYLE[p.role] || ROLE_STYLE.default;
     const col = mono ? "#1b2433" : colorBy ? colorBy(p) || st[0] : (byLayer && p.hex) ? p.hex : st[0];
     ctx.strokeStyle = col; ctx.fillStyle = col;
-    ctx.lineWidth = p.role === "rebar" && p.w ? Math.max(st[1], Math.min(p.w * pz.s, 6)) : st[1];
+    ctx.lineWidth = p.lw ? Math.max(0.6, Math.min(1.1, p.lw * pz.s * 2)) :      // letters exported as lines: hairline
+      p.role === "rebar" && p.w ? Math.max(st[1], Math.min(p.w * pz.s, 6)) : st[1];
     ctx.setLineDash(p.role === "hidden" ? [6, 4] : p.role === "centre" ? [12, 3, 2, 3] : []);
     if (p.t === "pl" || p.t === "fill") {
       ctx.beginPath();
@@ -282,3 +351,79 @@ export function pdfOptions(host, src, meta, onChange) {
     <div class="small ${meta.scale_detected ? "" : "muted"}" style="color:${meta.scale_detected ? "var(--ok)" : "var(--warn)"}">${meta.scale_detected ? "Scale 1:" + meta.scale_detected + " read from the drawing" : "No scale found on the sheet – enter it so lengths are true size"}</div></div>`;
   host.querySelectorAll("[data-o]").forEach((el) => el.addEventListener("change", () => { src[el.dataset.o] = Number(el.value); onChange(); }));
 }
+
+
+// ---------------------------------------------------------------- company logo widget
+// Used in the Project & title block window and in the Detailing title-block panel.
+// The logo lives in state.project.logo (saved in this browser) and goes on every title block and report.
+export function mountLogo(host, { compact = false } = {}) {
+  if (!host) return;
+  const L = state.project.logo;
+  host.innerHTML = compact
+    ? `<div class="logo-row"><div class="logo-box sm">${L ? `<img src="${L}" alt="Company logo">` : '<span class="muted small">No logo</span>'}</div>
+        <label class="btn small">${L ? "Change logo" : "＋ Add company logo"}<input type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
+        ${L ? '<button class="btn small" data-del>Remove</button>' : ""}</div>`
+    : `<div class="section-title">Company logo <span class="small muted">PNG or JPG – shown in every title block and report header</span></div>
+       <div class="logo-row"><div class="logo-box">${L ? `<img src="${L}" alt="Company logo">` : '<span class="muted small">No logo</span>'}</div>
+        <label class="btn small">${L ? "Change logo" : "Upload logo"}<input type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
+        ${L ? '<button class="btn small" data-del>Remove</button>' : ""}</div>`;
+  host.querySelector("input[type=file]").addEventListener("change", async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    try { state.project.logo = await shrinkImage(f); saveProject(); refreshLogos(); toast("Logo added – it appears in your title blocks and reports"); }
+    catch (err) { toast("Could not read that image: " + err.message, true); }
+  });
+  const del = host.querySelector("[data-del]");
+  if (del) del.addEventListener("click", () => { state.project.logo = ""; saveProject(); refreshLogos(); });
+}
+function refreshLogos() {
+  mountLogo(document.querySelector("#project-logo"));
+  mountLogo(document.querySelector("#det-logo"), { compact: true });
+}
+
+function shrinkImage(file) {   // max 800×300 px PNG keeps it small and keeps transparency
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 800 / img.width, 300 / img.height);
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(1, Math.round(img.width * k)); cv.height = Math.max(1, Math.round(img.height * k));
+      cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(img.src);
+      res(cv.toDataURL("image/png"));
+    };
+    img.onerror = () => rej(new Error("unsupported image"));
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+
+// ---------------------------------------------------------------- phone layout: one panel at a time
+const MTABS = {
+  "view-detailing": ["⚙ Setup", "📐 Drawing", "✔ Review"],
+  "view-analysis": ["⚙ Model", "🏗 Canvas", "📊 Results"],
+  "view-design": ["☰ Elements", "✎ Inputs", "✦ Ask · Results"],
+  "view-beme": ["⚙ Inputs", "📐 Plan", "₦ Bill"],
+};
+export function mShow(viewId, idx) {
+  const v = document.getElementById(viewId);
+  if (!v) return;
+  const panels = [...v.children].filter((c) => !c.classList.contains("mtabs"));
+  panels.forEach((p, i) => p.classList.toggle("m-on", i === idx));
+  v.querySelectorAll(".mtabs button").forEach((b, i) => b.classList.toggle("on", i === idx));
+  // canvases inside a panel that was hidden need a resize once visible
+  requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+}
+export function setupMobile() {
+  for (const [id, labels] of Object.entries(MTABS)) {
+    const v = document.getElementById(id);
+    if (!v || v.querySelector(".mtabs")) continue;
+    const bar = document.createElement("div");
+    bar.className = "mtabs";
+    bar.innerHTML = labels.map((l, i) => `<button data-i="${i}">${l}</button>`).join("");
+    v.prepend(bar);
+    bar.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => mShow(id, +b.dataset.i)));
+    mShow(id, id === "view-design" ? 2 : 0);   // design opens on the "type what you want" box
+  }
+}
+// call from a tab when its main result is ready: on a phone, jump to the panel that shows it
+export function mFocus(viewId, idx) { if (isMobile()) mShow(viewId, idx); }

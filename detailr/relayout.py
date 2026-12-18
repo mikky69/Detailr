@@ -102,14 +102,15 @@ def find_frames(prims):
         # one of several sheets laid side by side: ISO-proportioned and holding a fair share
         w, h = r[2] - r[0], r[3] - r[1]
         ar = max(w, h) / max(min(w, h), 1e-9)
-        return 1.35 <= ar <= 1.48 and n >= max(20, 0.1 * len(centres)) and w * h >= 0.04 * EW * EH
+        # one of several sheets laid out side by side (ISO proportions, holding real content)
+        return 1.35 <= ar <= 1.48 and n >= max(20, 0.015 * len(centres)) and w * h >= 0.005 * EW * EH
 
     for i in geo:
         p = prims[i]
         if p["t"] != "pl" or len(p["pts"]) < 3:
             continue
         b = _bbox(p)
-        if (b[2] - b[0]) * (b[3] - b[1]) < 0.04 * EW * EH or min(b[2] - b[0], b[3] - b[1]) < 0.2 * min(EW, EH):
+        if (b[2] - b[0]) * (b[3] - b[1]) < 0.005 * EW * EH or min(b[2] - b[0], b[3] - b[1]) < 0.05 * min(EW, EH):
             continue
         tl = 0.01 * max(b[2] - b[0], b[3] - b[1])
         on_edge = all(min(abs(x - b[0]), abs(x - b[2])) < tl or min(abs(y - b[1]), abs(y - b[3])) < tl for x, y in p["pts"])
@@ -123,9 +124,9 @@ def find_frames(prims):
         p = prims[i]
         if p["t"] == "pl" and len(p["pts"]) == 2:
             (x1, y1), (x2, y2) = p["pts"]
-            if abs(y1 - y2) < tol and abs(x2 - x1) >= 0.2 * EW:
+            if abs(y1 - y2) < tol and abs(x2 - x1) >= 0.08 * EW:
                 hs.append((i, min(x1, x2), max(x1, x2), (y1 + y2) / 2))
-            elif abs(x1 - x2) < tol and abs(y2 - y1) >= 0.2 * EH:
+            elif abs(x1 - x2) < tol and abs(y2 - y1) >= 0.08 * EH:
                 vs.append((i, min(y1, y2), max(y1, y2), (x1 + x2) / 2))
     for a in hs:
         for b in hs:
@@ -275,7 +276,7 @@ def split_views(prims):
     for v in views:
         tt = [prims[i] for i in v["text"]]
         inside_frame_corner = False
-        if _is_title_block(tt):
+        if _is_title_block(tt) and len(v["geo"]) <= 150 and len(v["text"]) <= 80:
             info.update(harvest_title(tt))
             v["kind"] = "titleblock"
             continue

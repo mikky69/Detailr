@@ -35,8 +35,8 @@ CL = {
 }
 
 
-def _key(pts, nd=0):
-    a = tuple((round(x, nd), round(y, nd)) for x, y in pts)
+def _key(pts, q=1.0):
+    a = tuple((round(x / q), round(y / q)) for x, y in pts)
     return min(a, a[::-1])
 
 
@@ -121,13 +121,19 @@ def run(data: dict, family: str = "BS", fix: bool = True, filleted: int = 0, pro
 
     # ---------------- automatic clean-up
     if fix:
+        # tolerances follow the drawing size: a model in mm uses ~1 mm, a PDF page read without a
+        # scale (paper mm) a few hundredths – otherwise small lettering is "de-duplicated" away
+        xs = [x for p in prims if p["t"] == "pl" for x, _ in p["pts"][:2]]
+        ys = [y for p in prims if p["t"] == "pl" for _, y in p["pts"][:2]]
+        diag = math.hypot(max(xs) - min(xs), max(ys) - min(ys)) if xs else 1e5
+        q = min(1.0, max(diag * 2e-5, 1e-4))
         seen, keep, dups, zero = set(), [], 0, 0
         for p in prims:
             if p["t"] == "pl":
-                if len(p["pts"]) == 2 and math.dist(p["pts"][0], p["pts"][1]) < 0.5:
+                if len(p["pts"]) == 2 and math.dist(p["pts"][0], p["pts"][1]) < min(0.5, q * 5):
                     zero += 1
                     continue
-                k = (p.get("role"), _key(p["pts"]))
+                k = (p.get("role"), _key(p["pts"], q))
                 if k in seen:
                     dups += 1
                     continue

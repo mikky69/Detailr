@@ -111,6 +111,8 @@ def draw_prims(c, prims, ox, oy, scale, family="BS", mono=True, fit_text=True, l
         lw = lws.get(role, lws["default"])
         if role == "rebar" and pr.get("w"):
             lw = max(lw, min(pr["w"] / scale, 1.2))
+        if pr.get("lw"):                 # hairline entities (letters exported as lines)
+            lw = min(lw, 0.13)
         c.setStrokeColor(col); c.setFillColor(col)
         c.setLineWidth(lw * PT)
         if role == "hidden":

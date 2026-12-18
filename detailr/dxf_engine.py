@@ -99,6 +99,9 @@ def extract(doc, tol_mm=1.0, max_entities=60000, layer_roles: dict | None = None
         if color == 256:
             color = layers.get(layer, {}).get("color", 7)
         base = {"layer": layer, "role": role_of(layer), "color": int(color)}
+        lwt = e.dxf.get("lineweight", -1)
+        if isinstance(lwt, int) and 0 < lwt <= 20:      # hairline entities (e.g. letters exported as lines)
+            base["lw"] = lwt / 100.0
         try:
             if t == "LINE":
                 s, en = e.dxf.start, e.dxf.end
@@ -302,12 +305,15 @@ def apply_bend_radii(prims, family="BS", default_dia=16.0, dia_by_layer: dict | 
     """Fillet every rebar polyline with the BS 8666 / EN 1992 minimum former radius. Returns count."""
     n = 0
     for p in prims:
-        if p["t"] != "pl" or p["role"] != "rebar" or len(p["pts"]) < 3 or p.get("closed"):
-            continue
+        if p["t"] != "pl" or p["role"] != "rebar" or len(p["pts"]) < 3 or p.get("closed") or p.get("lw"):
+            continue      # (p["lw"]: a letter drawn as lines, not a bar)
+        xs = [q[0] for q in p["pts"]]; ys = [q[1] for q in p["pts"]]
         d = p.get("w") or (dia_by_layer or {}).get(p["layer"]) or default_dia
         if d < 6 or d > 50:
             d = default_dia
         r = standards.min_mandrel(d, family) / 2 + d / 2
+        if max(max(xs) - min(xs), max(ys) - min(ys)) < 4 * r:
+            continue      # far too small to be a bent bar at this scale (lettering, symbols)
         p["pts"] = fillet_polyline(p["pts"], r)
         p["bend_r"] = r
         n += 1

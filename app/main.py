@@ -141,11 +141,18 @@ def section(name: str):
 
 # ------------------------------------------------------------------ DXF detailing
 def _slim(prims, limit=25000):
+    """Trim coordinates for the browser. Precision follows the drawing size: a page read from a PDF
+    without a scale is in paper millimetres, and rounding that to whole mm destroyed small lettering."""
+    xs = [x for p in prims[:limit] for x, _ in p.get("pts", [])[:2]]
+    span = (max(xs) - min(xs)) if xs else 1e5
+    nd = 2 if span < 3000 else 1 if span < 30000 else 0
     out = []
     for p in prims[:limit]:
         q = {k: v for k, v in p.items() if k not in ("verts",)}
         if "pts" in q:
-            q["pts"] = [[round(x), round(y)] for x, y in q["pts"]]
+            q["pts"] = [[round(x, nd), round(y, nd)] for x, y in q["pts"]] if nd else [[round(x), round(y)] for x, y in q["pts"]]
+        if "c" in q:
+            q["c"] = [round(q["c"][0], nd), round(q["c"][1], nd)]
         out.append(q)
     return out
 
@@ -241,7 +248,7 @@ def dxf_preview(body: dict = Body(...)):
 def _round_prims(prims, nd=1):
     out = []
     for p in prims[:40000]:
-        q = {k: v for k, v in p.items() if k in ("t", "role", "layer", "hex", "closed", "s", "align", "rot", "h", "w")}
+        q = {k: v for k, v in p.items() if k in ("t", "role", "layer", "hex", "closed", "s", "align", "rot", "h", "w", "lw", "ph", "bold")}
         if "pts" in p:
             q["pts"] = [[round(x, nd), round(y, nd)] for x, y in p["pts"]]
         if "c" in p:
@@ -266,8 +273,8 @@ def dxf_export(body: dict = Body(...)):
     kw = dict(sheet=sheet_opt if sheet_opt not in (None, "", "auto") else "A1", mono=opts.get("mono", True), fit_text=opts.get("fit_text", True),
               fillet_bars=False, overall_dims=opts.get("dims", True), review_marks=opts.get("issues", True))
     if converters.sniff(raw) == "pdf" and opts.get("keep_original", True):
-        pages = converters.pdf_document(raw, scales=body.get("scales"))
         want = None if opts.get("all_pages") else {int(body.get("pdf_page") or 1)}
+        pages = converters.pdf_document(raw, scales=body.get("scales"), pages=want)   # only the pages asked for
         page_issues, comments, rows = {}, [], []
         for pg in pages:
             if not pg.get("dxf") or (want and pg["page"] not in want):
@@ -354,7 +361,9 @@ def dxf_export(body: dict = Body(...)):
                                        issues=s["review"]["issues"] if opts.get("issues", True) else None,
                                        bbs_rows=rows if rows is not None else s.get("bbs"),
                                        include_bbs=opts.get("bbs", True))
-        return _pdf(pdf, f"{info.sheet_no or 'drawing'}.pdf")
+        if lay["views"]:
+            return _pdf(pdf, f"{info.sheet_no or 'drawing'}.pdf")
+        # nothing recognisable as separate views – fall back to the single-scale sheet below
     pdf = sheet.compose_pdf(s, info, scale=scale, include_bbs=opts.get("bbs", True), bbs_rows=rows,
                             review=s["review"]["issues"] if opts.get("issues", True) else None, filleted=s["filleted"],
                             default_bar_dia=float(opts.get("bar_dia", 16)), **kw)

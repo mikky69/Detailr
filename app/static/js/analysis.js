@@ -1,3 +1,4 @@
+import { mFocus } from "./common.js";
 import { $, $$, state, api, apiBlob, prepareFile, pdfOptions, toast, showPdf, download, PanZoom, busy, esc, fmt, utilColor, onCodeChange, buildForm } from "./common.js";
 
 // ------------------------------------------------------------------ state
@@ -609,6 +610,7 @@ async function run() {
     M.code = state.code; M.grade = $("#an-grade").value;
     const out = await api("/api/analysis/run", M);
     R = out.results; D = out.design;
+    mFocus("view-analysis", 1);
     // plot shear with the textbook convention: +R at the left support drawn above the line
     for (const c of R.combos) for (const m of c.members) { m.Vy = m.Vy.map((v) => -v); m.Vz = m.Vz.map((v) => -v); }
     const cs = $("#an-combo"); cs.innerHTML = R.combos.map((c, i) => `<option value="${i}">${esc(c.name)}</option>`).join("");

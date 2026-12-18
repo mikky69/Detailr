@@ -46,6 +46,8 @@
       <div class="field"><label>Drawing No.</label><input type="text" id="det-no" value="S-101"></div>
       <div class="field"><label>Revision</label><input type="text" id="det-rev" value="A"></div>
       <div class="field"><label>Status</label><select id="det-status"><option>FOR APPROVAL</option><option>PRELIMINARY</option><option>FOR CONSTRUCTION</option><option>AS BUILT</option></select></div>
+      <div class="field"><label>Company logo</label><div id="det-logo"></div></div>
+      <button class="btn small" id="det-edit-tb" style="width:100%;margin-bottom:6px">✎ Edit title block (firm, project, client, drawn/checked by)…</button>
       <div class="section-title">3 · Clean-up rules</div>
       <label class="check" id="det-relayout-row"><input type="checkbox" id="det-relayout" checked> <span><b>Re-lay out at standard scales</b> – each view re-plotted on its own (sections 1:10/1:20, elevations 1:25/1:50), 2.5 mm text, exported frame replaced</span></label>
       <label class="check"><input type="checkbox" id="det-fillet" checked> Redraw bars with code bend radii</label>
@@ -222,7 +224,10 @@
 </main>
 
 <!-- modals -->
-<div class="modal-bg" id="modal-pdf"><div class="modal"><header><h3 id="pdf-title">PDF</h3><div><a class="btn small" id="pdf-download" download>⬇ Download</a> <button class="btn small" data-close>Close</button></div></header><div class="body"><iframe id="pdf-frame"></iframe></div></div></div>
+<div class="modal-bg" id="modal-pdf"><div class="modal"><header><h3 id="pdf-title">PDF</h3><div><a class="btn small" id="pdf-download" download>⬇ Download again</a> <button class="btn small" data-close>Close</button></div></header>
+  <div class="body"><iframe id="pdf-frame" title="PDF preview"></iframe>
+    <div id="pdf-mobile" class="pdf-mobile" style="display:none"><div class="big">📄</div><div><b>Your PDF is ready</b> and has been saved to your downloads.</div>
+      <div class="small muted" id="pdf-size"></div><a class="btn primary" id="pdf-open" target="_blank" rel="noopener">Open PDF</a></div></div></div></div>
 <div class="modal-bg" id="modal-project"><div class="modal narrow"><header><h3>Project &amp; title block</h3><button class="btn small" data-close>Close</button></header><div class="body"><div id="project-form"></div><div id="project-logo" style="margin-top:12px"></div></div></div></div>
 <div class="modal-bg" id="modal-bills"><div class="modal"><header><h3>Bills of Engineering Measurement &amp; Evaluation</h3><button class="btn small" data-close>Close</button></header><div class="body" id="bills-body"></div></div></div>
 <div class="toast" id="toast"></div>

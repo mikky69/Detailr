@@ -93,3 +93,8 @@ Type a request such as *"230x450 cantilever beam, 3 m projection, 12 kN/m dead, 
 **Design it**. Detailr fills in the form, designs the member and lists what it understood and what it assumed.
 The parser is rule-based and works offline. RC beams, columns, slabs and footings show a **3D reinforcement view**:
 drag to rotate, scroll to zoom, a section-cut slider and a concrete on/off toggle.
+
+## Phones and tablets
+On a screen under ~820 px wide each tab shows one panel at a time (e.g. Setup · Drawing · Review), the main
+tabs move to a bottom bar, drawings pan with one finger and zoom with two, and inputs are touch-sized.
+Generated PDFs are always saved to the device; on phones an **Open PDF** button opens them in the phone's viewer.

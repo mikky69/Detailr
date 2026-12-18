@@ -1,3 +1,4 @@
+import { mountLogo, mFocus } from "./common.js";
 import { $, $$, state, api, apiBlob, prepareFile, pdfOptions, ACCEPT_RE, toast, showPdf, download, PanZoom, drawPrims, busy, esc, fmt, onCodeChange, debounce } from "./common.js";
 
 const ROLES = ["outline", "rebar", "dim", "text", "hidden", "centre", "hatch", "default"];
@@ -53,10 +54,11 @@ async function preview(refit) {
     $("#det-allpages-row").style.display = d.source && d.source.pages > 1 ? "flex" : "none";
     if (refit || !S.bbs.length) S.bbs = d.bbs || [];
     renderLayers(); renderIssues(); renderBBS(); renderLayout();
+    $("#det-status-bar").textContent = `${S.name || "Drawing"} · ${S.data.count} entities` + (S.data.layout && S.data.layout.views ? ` · ${S.data.layout.views.length} views on ${S.data.layout.sheets} × ${S.data.layout.sheet}` : "");
     $("#det-fileinfo").innerHTML = `<b>${esc(S.name)}</b><br>${d.count} entities · ${Object.keys(d.layers).length} layers · ${d.source && d.source.source === "pdf" ? "from PDF" : S.src.kind === "dwg" ? "from DWG" : "DXF " + esc(d.dxfversion)}` +
       "";
     $("#det-export").disabled = false;
-    if (refit) fitView(); else pz.redraw();
+    if (refit) { mFocus("view-detailing", 1); requestAnimationFrame(() => fitView()); } else pz.redraw();
   } catch (e) { toast(e.message, true); } finally { busy("#det-busy", false); }
 }
 
@@ -211,3 +213,6 @@ $$("#det-viewmode button").forEach((b) => b.addEventListener("click", () => {
 }));
 $("#det-relayout").addEventListener("change", () => { renderLayout(); fitView(); });
 $("#det-sheet").addEventListener("change", () => S.fileId && $("#det-relayout").checked && preview(false).then(() => fitView()));
+
+mountLogo($("#det-logo"), { compact: true });
+$("#det-edit-tb").addEventListener("click", () => $("#btn-project").click());

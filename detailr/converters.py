@@ -171,6 +171,28 @@ def _walk_page(lay):
     return paths, texts, images
 
 
+def _glyph_strokes(paths):
+    """Indices of paths that are pieces of letters (text exported as lines, as ProtaStructure and some
+    plot drivers do): tiny strokes packed together in rows. Real linework – walls, bars, dimension
+    lines – is long or sparse, so it is left alone."""
+    from collections import defaultdict
+    lim = 3.6 / PT_MM          # a glyph stroke is under ~3.6 mm on paper
+    cell = 2.5 / PT_MM
+    small, grid = [], defaultdict(int)
+    for i, (pts, lw, col, stroke, fill, closed) in enumerate(paths):
+        xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+        if max(xs) - min(xs) < lim and max(ys) - min(ys) < lim:
+            c = (int((min(xs) + max(xs)) / 2 // cell), int((min(ys) + max(ys)) / 2 // cell))
+            small.append((i, c)); grid[c] += 1
+    out = set()
+    for i, (cx, cy) in small:
+        n = sum(grid.get((cx + dx, cy + dy), 0) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+        row = grid.get((cx - 1, cy), 0) + grid.get((cx + 1, cy), 0) + grid.get((cx - 2, cy), 0) + grid.get((cx + 2, cy), 0)
+        if n >= 8 and row >= 2:
+            out.add(i)
+    return out
+
+
 def _build_dxf(paths, texts, sc):
     import ezdxf
     k = PT_MM * sc
@@ -187,7 +209,8 @@ def _build_dxf(paths, texts, sc):
             made[name] = True
         return name
 
-    for pts, lw, col, stroke, fill, closed in paths:
+    glyph = _glyph_strokes(paths)
+    for gi, (pts, lw, col, stroke, fill, closed) in enumerate(paths):
         wmm = round(lw * PT_MM, 2)
         if not stroke and fill:
             name = layer(f"PDF-HATCH-{col}", _aci_from_hex(col))
@@ -199,7 +222,10 @@ def _build_dxf(paths, texts, sc):
             name = layer(f"PDF-THIN-{col}-{wmm:.2f}", _aci_from_hex(col))
         else:
             name = layer(f"PDF-LINE-{col}-{wmm:.2f}", _aci_from_hex(col))
-        msp.add_lwpolyline([(x * k, y * k) for x, y in pts], close=closed, dxfattribs={"layer": name})
+        attrs = {"layer": name}
+        if gi in glyph:      # letters drawn as lines: keep the layer, but plot them hairline-thin
+            attrs["lineweight"] = 13
+        msp.add_lwpolyline([(x * k, y * k) for x, y in pts], close=closed, dxfattribs=attrs)
     for x, y, h, rot, s, col in texts:
         msp.add_text(s, dxfattribs={"layer": layer("PDF-TEXT", 7), "height": max(h * k, 0.1),
                                     "insert": (x * k, y * k), "rotation": rot})
@@ -234,14 +260,19 @@ def pdf_to_dxf(data: bytes, scale: float | None = None, page: int = 1) -> tuple[
     return _build_dxf(paths, texts, sc), meta
 
 
-def pdf_document(data: bytes, scales: dict | None = None, max_pages: int = 60) -> list[dict]:
-    """Read every page of a drawing set once. Returns per-page dicts with dxf bytes, text and stats."""
+def pdf_document(data: bytes, scales: dict | None = None, max_pages: int = 60, pages=None) -> list[dict]:
+    """Read every page of a drawing set once (or only `pages`, 1-based). Returns per-page dicts with
+    dxf bytes, text and stats."""
     from pdfminer.high_level import extract_pages
     from pdfminer.layout import LAParams
     out = []
     scales = {int(k): v for k, v in (scales or {}).items() if v}
-    for i, lay in enumerate(extract_pages(io.BytesIO(data), laparams=LAParams(line_margin=0.3, char_margin=1.5, boxes_flow=None))):
-        if i >= max_pages:
+    wanted = sorted({int(p) for p in pages}) if pages else None
+    it = extract_pages(io.BytesIO(data), page_numbers=[p - 1 for p in wanted] if wanted else None,
+                       laparams=LAParams(line_margin=0.3, char_margin=1.5, boxes_flow=None))
+    for k, lay in enumerate(it):
+        i = (wanted[k] - 1) if wanted else k
+        if k >= max_pages:
             break
         paths, texts, images = _walk_page(lay)
         auto = detect_scale([t[4] for t in texts])

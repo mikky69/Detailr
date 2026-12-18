@@ -1,5 +1,6 @@
 import { $, $$, state, api, apiBlob, toast, showPdf, buildForm, readForm, esc, fmt, utilColor, onCodeChange, debounce, reportInfo, setCode } from "./common.js";
 import * as rebar3d from "./rebar3d.js";
+import { mFocus } from "./common.js";
 
 const steelOpts = (fams) => () => fams.flatMap((f) => (state.meta.steel[f] || []).map((n) => [n, n]));
 const conc = () => state.meta.concrete_grades.map((g) => [g, state.code === "BS" ? `${g} (fcu ${g.split("/")[1]})` : g]);
@@ -98,8 +99,8 @@ const S = { el: null, values: {}, last: null, pkg: [] };
 export function init() {
   const host = $("#ds-list");
   host.innerHTML = ELEMENTS.map((g) => `<div class="grp">${g.grp}</div>` + g.items.map((it) => `<button data-id="${it.id}"><span style="width:18px;text-align:center">${it.icon}</span>${it.name}</button>`).join("")).join("");
-  host.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => select(b.dataset.id)));
-  $("#ds-run").addEventListener("click", run);
+  host.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { select(b.dataset.id); mFocus("view-design", 1); }));
+  $("#ds-run").addEventListener("click", () => { run(); mFocus("view-design", 2); });
   $("#ds-ask-go").addEventListener("click", ask);
   $("#ds-ask-text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } });
   $$("#ds-ask .ask-ex button").forEach((b) => b.addEventListener("click", () => { $("#ds-ask-text").value = b.dataset.ex; ask(); }));
@@ -125,6 +126,7 @@ async function ask() {
     if (!find(el)) throw new Error("That element can't be designed from a prompt yet.");
     S.values[el] = { ...(S.values[el] || {}), ...r.form_params };
     select(el);
+    mFocus("view-design", 2);
     const chip = (t, cls) => `<span class="chip ${cls}">${esc(t)}</span>`;
     $("#ds-ask-out").innerHTML = `<div class="ask-res">
       <div><b>Understood</b> ${r.understood.map((t) => chip(t, "ok")).join("")}</div>

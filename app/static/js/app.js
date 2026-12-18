@@ -1,4 +1,5 @@
 import { $, $$, state, api, setCode, saveProject, closeModals, openModal, buildForm, toast } from "./common.js";
+import { mountLogo, setupMobile } from "./common.js";
 import * as detailing from "./detailing.js";
 import * as analysis from "./analysis.js";
 import * as design from "./design.js";
@@ -41,6 +42,7 @@ async function boot() {
   $$("[data-close]").forEach((b) => b.addEventListener("click", closeModals));
   $$(".modal-bg").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) closeModals(); }));
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModals(); });
+  setupMobile();
   detailing.init(); analysis.init(); design.init(); beme.init();
   const h = location.hash.slice(1);
   if (h) { const b = $(`#tabs button[data-view="${h}"]`); if (b) b.click(); }
@@ -48,38 +50,5 @@ async function boot() {
 boot();
 
 
-// ---------------------------------------------------------------- company logo (title blocks + reports)
-function renderLogo() {
-  const host = $("#project-logo");
-  const L = state.project.logo;
-  host.innerHTML = `<div class="section-title">Company logo <span class="small muted">PNG or JPG – shown in every title block and report header</span></div>
-    <div style="display:flex;gap:10px;align-items:center">
-      <div class="logo-box">${L ? `<img src="${L}" alt="logo">` : '<span class="muted small">No logo</span>'}</div>
-      <label class="btn small">Upload logo<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" id="logo-file" hidden></label>
-      ${L ? '<button class="btn small" id="logo-del">Remove</button>' : ""}
-    </div>`;
-  $("#logo-file").addEventListener("change", async (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    try { state.project.logo = await shrinkImage(f); saveProject(); renderLogo(); toast("Logo added – it will appear in your title blocks"); }
-    catch (err) { toast("Could not read that image: " + err.message, true); }
-  });
-  const del = $("#logo-del");
-  if (del) del.addEventListener("click", () => { state.project.logo = ""; saveProject(); renderLogo(); });
-}
-
-// keep uploads small: max 800×300 px, PNG (keeps transparency)
-function shrinkImage(file) {
-  return new Promise((res, rej) => {
-    const img = new Image();
-    img.onload = () => {
-      const k = Math.min(1, 800 / img.width, 300 / img.height);
-      const cv = document.createElement("canvas");
-      cv.width = Math.max(1, Math.round(img.width * k)); cv.height = Math.max(1, Math.round(img.height * k));
-      cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
-      URL.revokeObjectURL(img.src);
-      res(cv.toDataURL("image/png"));
-    };
-    img.onerror = () => rej(new Error("unsupported image"));
-    img.src = URL.createObjectURL(file);
-  });
-}
+// ---------------------------------------------------------------- company logo (shared widget in common.js)
+function renderLogo() { mountLogo($("#project-logo")); }

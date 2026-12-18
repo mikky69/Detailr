@@ -1,3 +1,4 @@
+import { mFocus } from "./common.js";
 import { $, $$, state, api, apiBlob, prepareFile, pdfOptions, toast, showPdf, download, PanZoom, drawPrims, busy, esc, fmt, naira, buildForm, readForm, debounce, openModal, reportInfo } from "./common.js";
 
 const CLASSES = ["", "wall_ext", "wall_int", "door", "window", "room", "column"];
@@ -130,6 +131,7 @@ async function analyseSet(fromLoad) {
     renderSet(); renderStruct(); if (S.q) { renderQ(); renderLayers(); fitView(); }
     build();
     const plan = r.pages.find((p) => p.page === r.plan_page);
+    if (fromLoad && (S.q || r.rebar.length)) mFocus("view-beme", 2);
     if (scanned) toast(scanned, true);
     else if (!r.quantities && !r.rebar.length && !S.footings.length && !S.beams.length)
       toast("Nothing measurable was found in this file. Check the page types on the left, or enter the building dimensions manually.", true);
