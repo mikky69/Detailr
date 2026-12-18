@@ -190,21 +190,73 @@ const recalc = debounce(async (all = false) => {
   } catch (e) { toast(e.message, true); }
 }, 250);
 
-async function exportPdf() {
-  if (!S.fileId) return;
-  const btn = $("#det-export"); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Composing sheet…';
-  try {
-    const p = state.project;
-    const title = { ...p, drawing: $("#det-title").value, sheet_no: $("#det-no").value, revision: $("#det-rev").value, status: $("#det-status").value };
-    const blob = await apiBlob("/api/dxf/export", {
+function exportBody() {
+  const p = state.project;
+  const title = { ...p, drawing: $("#det-title").value, sheet_no: $("#det-no").value, revision: $("#det-rev").value, status: $("#det-status").value };
+  return {
+    title,
+    body: {
       ...S.src, code: state.code, title, layer_roles: S.roles, hidden_layers: [...S.hidden], layer_colors: S.colors, bbs: S.bbs,
       options: { relayout: $("#det-relayout").checked, sheet: $("#det-sheet").value, scale: $("#det-scale").value, mono: $("#det-mono").checked, fit_text: $("#det-fit").checked,
         fillet: $("#det-fillet").checked, autofix: $("#det-autofix").checked, dims: $("#det-dims").checked, bbs: $("#det-bbs").checked, issues: $("#det-issues").checked,
         all_pages: $("#det-allpages-row").style.display !== "none" && $("#det-allpages").checked,
         bar_dia: Number($("#det-bardia").value) },
-    });
-    showPdf(blob, `${title.sheet_no} – ${title.drawing}`, `${title.sheet_no}_${title.drawing.replace(/\W+/g, "_")}.pdf`);
-  } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = "Generate PDF for approval"; }
+    },
+  };
+}
+
+function expStatus(html, kind = "") {
+  const el = $("#det-export-status");
+  el.className = "export-status " + kind; el.innerHTML = html; el.style.display = html ? "" : "none";
+}
+
+async function exportPdf() {
+  if (!S.fileId) { toast("Load a drawing first", true); return; }
+  const btn = $("#det-export"); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Composing sheet…';
+  const { title, body } = exportBody();
+  const filename = `${title.sheet_no || "drawing"}_${(title.drawing || "").replace(/\W+/g, "_")}.pdf`;
+  const t0 = Date.now();
+  const tick = setInterval(() => expStatus(`⏳ Composing the PDF on the server… ${Math.round((Date.now() - t0) / 1000)} s`), 1000);
+  expStatus("⏳ Composing the PDF on the server…");
+  const ctl = new AbortController(); const guard = setTimeout(() => ctl.abort(), 290000);
+  try {
+    const r = await fetch("/api/dxf/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctl.signal });
+    if (!r.ok) {
+      let msg = `${r.status} ${r.statusText}`;
+      try { const j = await r.json(); msg = j.detail || msg; } catch (_) { try { msg = (await r.text()).slice(0, 300) || msg; } catch (__) {} }
+      if (r.status === 413 && !/PDF is/.test(msg)) msg = "The drawing or the PDF is too large for the online server (4.5 MB limit). Export fewer pages at a time.";
+      throw new Error(msg);
+    }
+    const blob = await r.blob();
+    if (!blob.size || blob.type.indexOf("pdf") < 0) throw new Error("The server did not send a PDF back.");
+    showPdf(blob, `${title.sheet_no} – ${title.drawing}`, filename);
+    const url = $("#pdf-open").href;
+    expStatus(`✔ <b>Saved:</b> ${esc(filename)} (${(blob.size / 1048576).toFixed(2)} MB) · <a href="${url}" target="_blank" rel="noopener">Open</a> ·
+      <a href="${url}" download="${esc(filename)}">Download again</a> · <a href="#" data-direct>Didn't save? Direct download</a>`, "ok");
+  } catch (e) {
+    const msg = e.name === "AbortError" ? "The server took longer than 5 minutes – export fewer pages at a time." : e.message;
+    expStatus(`✖ <b>PDF not created:</b> ${esc(msg)}<br><a href="#" data-direct>Try direct download</a> · <a href="#" data-retry>Try again</a>`, "bad");
+    toast(msg, true);
+  } finally {
+    clearInterval(tick); clearTimeout(guard);
+    btn.disabled = false; btn.textContent = "Generate PDF for approval";
+  }
+}
+
+// The browser saves the file itself: an ordinary form post to a hidden frame (no script download).
+function directDownload() {
+  const { body } = exportBody();
+  let fr = $("#det-dl-frame");
+  if (!fr) { fr = document.createElement("iframe"); fr.id = "det-dl-frame"; fr.name = "det-dl-frame"; fr.style.display = "none"; document.body.appendChild(fr); }
+  const f = document.createElement("form");
+  f.method = "POST"; f.action = "/api/dxf/export-direct"; f.target = "det-dl-frame"; f.enctype = "multipart/form-data";
+  const i = document.createElement("textarea"); i.name = "payload"; i.value = JSON.stringify(body); f.appendChild(i);
+  document.body.appendChild(f); f.submit(); f.remove();
+  expStatus("⏳ Your browser is downloading the PDF directly – watch its download bar…", "");
+  fr.onload = () => {   // a download does not replace the frame; an error page does
+    try { const t = fr.contentDocument && fr.contentDocument.body && fr.contentDocument.body.innerText;
+      if (t) { let m = t; try { m = JSON.parse(t).detail || t; } catch (_) {} expStatus(`✖ <b>PDF not created:</b> ${esc(m)}`, "bad"); } } catch (_) {}
+  };
 }
 
 $("#det-mono").addEventListener("change", () => pz.redraw());
@@ -216,3 +268,8 @@ $("#det-sheet").addEventListener("change", () => S.fileId && $("#det-relayout").
 
 mountLogo($("#det-logo"), { compact: true });
 $("#det-edit-tb").addEventListener("click", () => $("#btn-project").click());
+
+$("#det-export-status").addEventListener("click", (e) => {
+  if (e.target.matches("[data-direct]")) { e.preventDefault(); directDownload(); }
+  if (e.target.matches("[data-retry]")) { e.preventDefault(); exportPdf(); }
+});

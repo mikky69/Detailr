@@ -14,7 +14,7 @@ import uuid
 os.environ.setdefault("XDG_CACHE_HOME", "/tmp/.cache")  # serverless: only /tmp is writable
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile, Body
+from fastapi import FastAPI, File, HTTPException, UploadFile, Body, Form
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -93,8 +93,40 @@ async def _read_upload(f: UploadFile) -> bytes:
     return data
 
 
-def _pdf(data: bytes, name: str) -> Response:
-    return Response(data, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
+def _safe_name(name: str) -> str:
+    """HTTP headers only take plain ASCII: titles read from drawings ("S-101 – Beams", "Ø16") broke the
+    download. ASCII fallback + RFC 5987 UTF-8 name."""
+    import re as _re, unicodedata, urllib.parse
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode() or "drawing.pdf"
+    plain = _re.sub(r'[^A-Za-z0-9._ -]+', "_", plain).strip() or "drawing.pdf"
+    return f'filename="{plain}"; filename*=UTF-8\'\'{urllib.parse.quote(name)}'
+
+
+MAX_RESPONSE = int(4.3 * 1024 * 1024)       # Vercel refuses function responses above ~4.5 MB
+
+
+def _shrink_pdf(data: bytes) -> bytes:
+    try:
+        from pypdf import PdfReader, PdfWriter
+        w = PdfWriter(clone_from=PdfReader(io.BytesIO(data)))
+        for pg in w.pages:
+            pg.compress_content_streams(level=9)
+        w.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+        b = io.BytesIO(); w.write(b)
+        return b.getvalue() if len(b.getvalue()) < len(data) else data
+    except Exception:
+        return data
+
+
+def _pdf(data: bytes, name: str, attachment: bool = False) -> Response:
+    if len(data) > MAX_RESPONSE:
+        data = _shrink_pdf(data)
+    if len(data) > MAX_RESPONSE:
+        raise HTTPException(413, f"The PDF is {len(data) / 1048576:.1f} MB – over the 4.5 MB the online server can send back. "
+                                 "Untick 'Export every page' and export the sheets a few at a time, or untick the bar bending schedule.")
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'{"attachment" if attachment else "inline"}; {_safe_name(name)}',
+                             "Cache-Control": "no-store"})
 
 
 def _xlsx(data: bytes, name: str) -> Response:
@@ -261,6 +293,28 @@ def _round_prims(prims, nd=1):
 
 @app.post("/api/dxf/export")
 def dxf_export(body: dict = Body(...)):
+    try:
+        return _dxf_export(body)
+    except HTTPException:
+        raise
+    except Exception as e:          # say exactly what went wrong instead of a bare 500
+        import traceback
+        tb = traceback.extract_tb(e.__traceback__)[-1]
+        raise HTTPException(500, f"PDF export failed: {type(e).__name__}: {e} (at {tb.name}, line {tb.lineno}). "
+                                 "Please send this message to support.")
+
+
+@app.post("/api/dxf/export-direct")
+async def dxf_export_direct(payload: str = Form(...)):
+    """Same as /api/dxf/export but posted as an ordinary HTML form, so the browser itself saves the
+    file (works where scripted downloads are blocked, e.g. some phones and locked-down PCs)."""
+    import json as _json
+    r = dxf_export(_json.loads(payload))
+    r.headers["Content-Disposition"] = r.headers["Content-Disposition"].replace("inline;", "attachment;")
+    return r
+
+
+def _dxf_export(body: dict):
     code = standards.code(body.get("code", "BS"))
     opts = body.get("options", {})
     info = TitleInfo.from_dict({**body.get("title", {}), "standard": code})
