@@ -133,8 +133,8 @@ def parse(text: str, code: str = "BS") -> dict:
     sgrade = _find(r"\bs\s*(275|355)\b", lo)
 
     def bar(where):
-        m = _find(rf"(?:[yth]|ø|dia\.?\s*)(\d{{1,2}})\s*(?:mm)?\s*(?:bars?\s*)?(?:at\s*(?:the\s*)?)?{where}|{where}\s*(?:bars?|steel|reinforcement)?\s*(?:of|=|:|use|in)?\s*(?:[yth]|ø)?\s*(\d{{1,2}})\b", lo)
-        if m:
+        m = _find(rf"(?:[yth]|ø|dia\.?\s*)(\d{{1,2}})\s*(?:mm)?\s*(?:bars?\s*)?(?:at\s*(?:the\s*)?)?(?:{where})|(?:{where})\s*(?:bars?|steel|reinforcement)?\s*(?:of|=|:|use|in)?\s*(?:[yth]|ø)?\s*(\d{{1,2}})\b", lo)
+        if m and (m.group(1) or m.group(2)):
             d = int(m.group(1) or m.group(2))
             return d if d in standards.REBAR else None
         return None
@@ -167,7 +167,36 @@ def parse(text: str, code: str = "BS") -> dict:
             understood.append(f"Section {p['b']}×{p['h']} mm")
         else:
             assumed.append("Section not given – 300×600 used")
-        if re.search(r"cantilever|overhang|projection|balcony beam", lo):
+        oh = re.search(r"overhang|cantilever|projection", lo)
+        multi = re.search(r"continuous|multi-?span|\bspans\b|both ends|each end|either end|two ends|left|right", lo)
+        if oh and multi:
+            p["support"] = "line"; understood.append("Continuous beam with overhang(s)")
+            words = {"one": 1, "single": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+            m = _find(rf"spans?\s*(?:of|=|:)?\s*((?:{NUM}\s*(?:m\b)?\s*(?:,|and|\+|&)\s*)*{NUM}\s*m\b)", lo)
+            sp = [ _f(x) for x in re.findall(NUM, m.group(1))] if m else []
+            if not sp:
+                m = _find(rf"(\d+|one|single|two|three|four|five|six)\s*(?:no\.?\s*)?(?:equal\s*)?(?:spans?\s*(?:of|at)\s*{NUM}\s*m|{NUM}\s*m\s*spans?)", lo)
+                if m:
+                    n = words.get(m.group(1), None) or int(m.group(1)); L = _f(m.group(2) or m.group(3)); sp = [L] * n
+            if not sp and span and not re.search(rf"{NUM}\s*m\s*(?:overhang|cantilever|projection)", lo):
+                sp = [span]
+            sp = sp or [6.0]
+            p["spans"] = ", ".join(f"{x:g}" for x in sp); understood.append("Spans " + " + ".join(f"{x:g}" for x in sp) + " m")
+            def ohlen(side):
+                m = _find(rf"{side}\s*(?:end\s*)?(?:overhang|cantilever|projection)\s*(?:of|=|:)?\s*{NUM}|{NUM}\s*m?\s*(?:overhang|cantilever|projection)\s*(?:at|on)?\s*(?:the\s*)?{side}", lo)
+                return _f(m.group(1) or m.group(2)) if m else None
+            l, r = ohlen("left"), ohlen("right")
+            if l is None and r is None:
+                m = _find(rf"(?:overhangs?|cantilevers?|projections?)\s*(?:of|=|:)?\s*{NUM}\s*m?|{NUM}\s*m?\s*(?:overhangs?|cantilevers?|projections?)", lo)
+                a = _f(m.group(1) or m.group(2)) if m else 1.5
+                if not m:
+                    assumed.append("Overhang length not given – 1.5 m used")
+                both = re.search(r"both ends|each end|either end|two ends|both sides|overhangs", lo)
+                l, r = (a, a) if both else (0.0, a)
+            p["oh_left"], p["oh_right"] = l or 0.0, r or 0.0
+            understood.append(f"Overhangs: left {p['oh_left']:g} m, right {p['oh_right']:g} m")
+            span = None
+        elif oh:
             p["support"] = "cant"; understood.append("Cantilever")
         elif re.search(r"continuous|multi-?span", lo):
             p["support"] = "cont"; understood.append("Continuous")

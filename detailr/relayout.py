@@ -459,7 +459,7 @@ def _pick_title(v, prims):
 
 
 # ----------------------------------------------------------------------------- the engine
-def analyse(prims, sheet="A1", family="BS", info: TitleInfo | None = None):
+def analyse(prims, sheet="A1", family="BS", info: TitleInfo | None = None, true_size=False):
     """Work out the views, their true sizes and paper scales. Pure data – used by preview and PDF."""
     prims = list(prims)
     views, frames, harvested = split_views(prims)
@@ -488,7 +488,7 @@ def analyse(prims, sheet="A1", family="BS", info: TitleInfo | None = None):
                 bb = _union(bb, _bbox(prims[i]))
             if bb:
                 v["bbox"] = bb
-        f, nv = (true_factor(v, prims) if v["class"] == "view" else (None, 0))
+        f, nv = ((1.0, 99) if true_size else true_factor(v, prims)) if v["class"] == "view" else (None, 0)
         v["factor"], v["votes"] = f, nv
     known = [(v["factor"], v["votes"]) for v in views if v["factor"]]
     if known:
@@ -862,21 +862,21 @@ def _deoverlap(items):
             a[4] -= (a[3] - a[1]) * 1.15
 
 
-def best_sheet(prims, family="BS", info=None):
+def best_sheet(prims, family="BS", info=None, true_size=False):
     """Smallest standard sheet that holds every view on one sheet (views keep their scales)."""
     for sh in ("A3", "A2", "A1", "A0"):
-        an = analyse(prims, sh, family, info)
+        an = analyse(prims, sh, family, info, true_size)
         if len(pack(an, prims, sh)) == 1:
             return sh
     return "A1"
 
 
 def render_pdf(prims, info: TitleInfo, sheet="A1", family="BS", mono=False, issues=None, bbs_rows=None,
-               include_bbs=True, review_marks=True, fmt="pdf"):
+               include_bbs=True, review_marks=True, fmt="pdf", true_size=False):
     from .sheet import draw_prims, _cloud, _bbs_pages
     if sheet in (None, "", "auto"):
-        sheet = best_sheet(prims, family, info)
-    an = analyse(prims, sheet, family, info)
+        sheet = best_sheet(prims, family, info, true_size)
+    an = analyse(prims, sheet, family, info, true_size)
     prims = an["prims"]
     sheets = pack(an, prims, sheet)
     W, H = SHEETS.get(sheet, SHEETS["A1"])
@@ -988,11 +988,11 @@ def summary(an, sheets):
                       for v in an["views"]]}
 
 
-def preview(prims, sheet="A1", family="BS", info=None):
+def preview(prims, sheet="A1", family="BS", info=None, true_size=False):
     """Paper-space primitives of the re-laid-out sheets for the on-screen preview (mm on paper)."""
     if sheet in (None, "", "auto"):
-        sheet = best_sheet(prims, family, info)
-    an = analyse(prims, sheet, family, info)
+        sheet = best_sheet(prims, family, info, true_size)
+    an = analyse(prims, sheet, family, info, true_size)
     prims = an["prims"]
     sheets = pack(an, prims, sheet)
     W, H = SHEETS.get(sheet, SHEETS["A1"])

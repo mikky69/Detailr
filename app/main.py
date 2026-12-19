@@ -102,7 +102,9 @@ def _safe_name(name: str) -> str:
     return f'filename="{plain}"; filename*=UTF-8\'\'{urllib.parse.quote(name)}'
 
 
-MAX_RESPONSE = int(4.3 * 1024 * 1024)       # Vercel refuses function responses above ~4.5 MB
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+# Vercel refuses function bodies above ~4.5 MB; other hosts (Render, Docker, local) have no such limit
+MAX_RESPONSE = int(4.3 * 1024 * 1024) if ON_VERCEL else int(200 * 1024 * 1024)
 
 
 def _shrink_pdf(data: bytes) -> bytes:
@@ -145,6 +147,8 @@ def meta():
     cat = steel_lib.catalogue()
     return {
         "version": __version__,
+        "host": "vercel" if ON_VERCEL else "server",
+        "max_upload_mb": 4.2 if ON_VERCEL else 60,
         "codes": standards.CODES,
         "steel": {fam: list(d.keys()) for fam, d in cat.items()},
         "steel_grades": list(standards.STEEL_GRADES),
@@ -587,7 +591,7 @@ def design_detail(body: dict = Body(...)):
         info.drawing = f"{names[res['element']]} {member} – REINFORCEMENT DETAILS"
     info.sheet_size = body.get("sheet", "auto")
     data, lay = relayout.render_pdf(S.p, info, sheet=body.get("sheet", "auto"), family=S.family, mono=body.get("mono", False),
-                                    bbs_rows=S.rows, include_bbs=True, fmt=fmt)
+                                    bbs_rows=S.rows, include_bbs=True, fmt=fmt, true_size=True)
     fname = f"{info.sheet_no or 'D-01'}_{names[res['element']].replace(' ', '_')}_{member}"
     return _dxf(data, fname + ".dxf") if fmt == "dxf" else _pdf(data, fname + ".pdf")
 

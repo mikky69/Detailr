@@ -299,14 +299,15 @@ export function readForm(host, fields) {
 export function debounce(fn, ms = 350) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
 // Gzip + base64 a dropped file so it can travel with every request (stateless server, e.g. Vercel).
-export const MAX_PAYLOAD = 4.2 * 1024 * 1024;
+export const MAX_PAYLOAD = 4.2 * 1024 * 1024;   // Vercel; other hosts report a larger limit in /api/meta
+const maxPayload = () => (state.meta && state.meta.max_upload_mb ? state.meta.max_upload_mb * 1024 * 1024 : MAX_PAYLOAD);
 export async function packFile(file) {
   let bytes = new Uint8Array(await file.arrayBuffer());
   if (typeof CompressionStream !== "undefined") {
     const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
     bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   }
-  if (bytes.length * 4 / 3 > MAX_PAYLOAD) throw new Error(`"${file.name}" is too large for the online version even after compression (${(bytes.length / 1048576).toFixed(1)} MB). Purge unused blocks/layers or split the drawing, or run Detailr locally.`);
+  if (bytes.length * 4 / 3 > maxPayload()) throw new Error(`"${file.name}" is too large for the online version even after compression (${(bytes.length / 1048576).toFixed(1)} MB). Purge unused blocks/layers or split the drawing, or run Detailr locally.`);
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(bin);

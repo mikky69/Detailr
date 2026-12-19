@@ -77,3 +77,27 @@ def test_point_loads_sfd_bmd():
     r = analyse(m)["combos"][0]
     assert [round(x["R"][1], 2) for x in r["reactions"]] == [70.0, 50.0]
     assert abs(r["members"][0]["max"]["Msag"] - 120) < 0.01
+
+
+def test_beam_line_analysis_hand_values():
+    from detailr.design.rc_beam import beam_line
+    r = beam_line([6], 0, 0, gk=1 / 1.4, qk=0)
+    assert abs(r["segments"][0]["M_sag"] - 4.5) < 1e-6           # wL²/8
+    r = beam_line([6, 6], 0, 0, gk=1 / 1.4, qk=0)
+    assert abs(r["supports"][1]["M_hog"] - 4.5) < 1e-6           # two equal spans: wL²/8 over the middle support
+    r = beam_line([6], 2, 2, gk=1 / 1.4, qk=0)
+    assert abs(r["segments"][0]["M_hog"] - 2.0) < 1e-6           # overhang root: wa²/2
+
+
+def test_auto_design_cantilever_and_overhangs():
+    # 5 m cantilever: compression steel and 2 layers make it pass (EC); BS reports the depth that passes
+    r = rc.beam("EC", 300, 600, span=5, support="cant", gk=20, qk=10)
+    assert r.ok and r.outputs["arrangement"]["T2"]
+    r = rc.beam("BS", 300, 600, span=5, support="cant", gk=20, qk=10)
+    assert not r.ok and r.outputs["h_required_mm"] and rc.beam("BS", 300, r.outputs["h_required_mm"], span=5, support="cant", gk=20, qk=10).ok
+    # continuous beam with overhangs at both ends
+    r = rc.beam("BS", 300, 600, support="line", spans="6, 5", oh_left=2, oh_right=2, gk=25, qk=12)
+    assert r.ok and "envelope" in r.outputs and len(r.outputs["analysis"]["segments"]) == 4
+    # user-fixed layers are respected
+    r = rc.beam("BS", 300, 650, span=5, support="cant", gk=20, qk=10, top_dia="25", top_n=4, top2_n=3)
+    assert r.outputs["arrangement"]["T1"] == "4Y25" and r.outputs["arrangement"]["T2"] == "3Y25"

@@ -123,7 +123,13 @@ def vrdc_ec(As, b, d, fck):
 
 
 # ============================================================================ beam
-def beam(code="BS", b=300, h=600, cover=30, link=10, grade=None, fy=None, fyv=None, M_sag=200.0,
+def beam(*a, **k) -> DesignResult:
+    """RC beam – see rc_beam.design (auto bar search, 2 layers each face, continuous beams with overhangs)."""
+    from .rc_beam import design
+    return design(*a, **k)
+
+
+def beam_simple(code="BS", b=300, h=600, cover=30, link=10, grade=None, fy=None, fyv=None, M_sag=200.0,
          M_hog=0.0, V=150.0, span=6.0, support="ss", bf=None, hf=None, title=None,
          bot_dia=None, top_dia=None, gk=0.0, qk=0.0, Pg=0.0, Pq=0.0, pt=False) -> DesignResult:
     """RC beam. Bar sizes: leave bot_dia/top_dia blank for the design to choose, or give e.g. 20 / 16

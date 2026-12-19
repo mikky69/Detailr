@@ -1,0 +1,14 @@
+# One-click deploy on Render (https://render.com) – Dashboard → New → Blueprint → pick this repo.
+# Render serves through Cloudflare's network, which Nigerian ISPs reach normally even when *.vercel.app is blocked.
+services:
+  - type: web
+    name: detailr
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/meta
+    autoDeploy: true
+    envVars:
+      - key: XDG_CACHE_HOME
+        value: /tmp/.cache
+      - key: WEB_CONCURRENCY
+        value: "1"

@@ -106,3 +106,15 @@ Generated PDFs are always saved to the device; on phones an **Open PDF** button 
   1 drawing unit = 1 mm on the sheet; several sheets sit side by side. Use *Save As DWG* in CAD if you need a .dwg.
 * **Member design → Detail drawing (PDF) / DXF for CAD** (RC beams incl. cantilevers, columns, slabs, pad and strip
   footings): elevation or plan, sections, BS 8666 call-ups with bar marks, dimensions, notes and the schedule.
+
+## If the Vercel link won't open in Nigeria – host a second copy on Render
+Several Nigerian ISPs (MTN, Airtel, Glo at different times) intermittently block or mis-route traffic to
+`*.vercel.app`. The app is fine – it is the route. Render serves through Cloudflare, which those networks reach.
+
+1. Upload this repository to GitHub as usual (it contains `render.yaml` and a `Dockerfile`).
+2. Go to https://render.com → sign in with GitHub → **New → Blueprint** → choose the `Detailr` repo → **Apply**.
+3. Wait for the first build (5–10 min). Your site is at `https://detailr.onrender.com` (or a similar name Render shows).
+4. Every later GitHub upload redeploys it automatically – Vercel and Render both stay up to date.
+
+Free Render services sleep after 15 minutes without visitors; the first visit after that takes ~1 minute to wake.
+On Render there is no 4.5 MB upload limit (Detailr allows 60 MB there).

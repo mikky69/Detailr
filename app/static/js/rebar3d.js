@@ -116,51 +116,55 @@ const spread = (n, w) => (n <= 1 ? [0] : Array.from({ length: n }, (_, i) => -w 
 
 // ------------------------------------------------------------------ element models
 function beamModel(T, g, M, r) {
-  const i = r.inputs, d = r.outputs.detail || {};
+  const i = r.inputs, d = r.outputs.detail || {}, env = r.outputs.envelope;
   const b = (+i.b || 300) / 1000, h = (+i.h || 600) / 1000, c = (+i.cover || 30) / 1000;
+  const line = i.support === "line" && env;
   const cant = i.support === "cant";
-  const L = Math.min(Math.max(+i.span || 4, 1), 12);
-  const bot = parseBars(d.bottom) || { n: 2, d: 12 }, top = parseBars(d.top) || { n: 2, d: 12 };
+  // geometry: beam from 0 to L; supports at sups[]; free ends where there is an overhang (or a cantilever tip)
+  let L, sups, freeL = false, freeR = false;
+  if (line) {
+    L = Math.min(env.x1 - env.x0, 40); sups = env.supports.map((x) => x - env.x0).filter((x) => x <= L + 1e-6);
+    freeL = (i.oh_left || 0) > 0; freeR = (i.oh_right || 0) > 0;
+  } else { L = Math.min(Math.max(+i.span || 4, 1), 12); sups = cant ? [0] : [0, L]; freeR = cant; }
+  const parse = (lay, lab) => (lay && lay.length ? lay.map(([n, dd]) => ({ n, d: dd })) : [parseBars(lab) || { n: 2, d: 12 }]);
+  const botL = parse(d.bot_layers, d.bottom), topL = parse(d.top_layers, d.top);
   const lk = parseSpaced(d.links) || { d: 10, s: 200 };
   const ld = lk.d / 1000;
   const sup = 0.3;
   box(T, g, M, L, h, b, L / 2, h / 2, 0);
-  // supports (grey columns)
   const sm = new T.MeshStandardMaterial({ color: 0x8d96a3, transparent: true, opacity: 0.35, clippingPlanes: [V.clip] });
   const col = (x) => { const m = new T.Mesh(new T.BoxGeometry(sup, 1.2, b + 0.02), sm); m.position.set(x, -0.6 + h, 0); m.userData.concrete = true; g.add(m); };
-  if (cant) { col(-sup / 2); } else { col(-sup / 2); col(L + sup / 2); }
-  const yb = c + ld + bot.d / 2000, yt = h - c - ld - top.d / 2000;
-  const zw = b - 2 * (c + ld) - Math.max(bot.d, top.d) / 1000;
-  const anch = 12 * top.d / 1000;
-  const x0 = cant ? -sup + c : -sup + c, x1 = cant ? L - c : L + sup - c;
-  // bars that need two layers: first layer as many as fit, the rest 25 mm (or one bar Ø) above/below
-  const layers = (n, dmm, label) => {
-    const fit = Math.max(2, Math.floor((zw * 1000 + 25) / (dmm + Math.max(25, dmm))) + 1);
-    if (!/2 layers/.test(label || "") && n <= fit) return [n];
-    const a = Math.min(fit, Math.ceil(n / 2) + (n > fit * 2 ? 0 : Math.max(0, Math.ceil(n / 2) - fit)));
-    return [Math.min(n, Math.max(a, n - fit)), n - Math.min(n, Math.max(a, n - fit))].filter((x) => x > 0);
-  };
-  layers(bot.n, bot.d, d.bottom).forEach((n, li) => {
-    const y = yb + li * (bot.d + Math.max(25, bot.d)) / 1000;
-    for (const z of spread(n, li ? zw * 0.999 : zw)) {
-      const up = Math.min(12 * bot.d / 1000, h - 2 * c);
-      bar(T, g, M.bottom, cant ? [[0.05, y, z], [L - c, y, z]] : [[x0, y + up, z], [x0, y, z], [x1, y, z], [x1, y + up, z]], bot.d, 3.5 * bot.d);
+  if (line) sups.forEach(col); else if (cant) col(-sup / 2); else { col(-sup / 2); col(L + sup / 2); }
+  const dmax = Math.max(botL[0].d, topL[0].d);
+  const zw = b - 2 * (c + ld) - dmax / 1000;
+  const x0 = line ? c : -sup + c, x1 = line ? L - c : (cant ? L - c : L + sup - c);
+  let yb = c + ld + botL[0].d / 2000;
+  botL.forEach((ly, li) => {
+    const y = li ? c + ld + botL[0].d / 1000 + Math.max(25, botL[0].d) / 1000 + ly.d / 2000 : yb;
+    const up = Math.min(12 * ly.d / 1000, h - 2 * c);
+    for (const z of spread(ly.n, zw)) {
+      const pts = line ? [[x0, y, z], [x1, y, z]] : cant ? [[0.05, y, z], [L - c, y, z]] : [[x0, y + up, z], [x0, y, z], [x1, y, z], [x1, y + up, z]];
+      bar(T, g, M.bottom, pts, ly.d, 3.5 * ly.d);
     }
   });
-  layers(top.n, top.d, d.top).forEach((n, li) => {
-    const y = yt - li * (top.d + Math.max(25, top.d)) / 1000;
-    for (const z of spread(n, zw)) {
-      const dn = Math.min(12 * top.d / 1000, h - 2 * c);
-      const pts = cant ? [[-sup - 0.9, y, z], [L - c, y, z], [L - c, y - dn, z]] : [[x0, y - dn, z], [x0, y, z], [x1, y, z], [x1, y - dn, z]];
-      bar(T, g, M.top, pts, top.d, 3.5 * top.d);
+  topL.forEach((ly, li) => {
+    const y = li ? h - c - ld - topL[0].d / 1000 - Math.max(25, topL[0].d) / 1000 - ly.d / 2000 : h - c - ld - ly.d / 2000;
+    const dn = Math.min(12 * ly.d / 1000, h - 2 * c);
+    for (const z of spread(ly.n, zw)) {
+      let pts;
+      if (line) pts = [...(freeL ? [[x0, y - dn, z]] : []), [x0, y, z], [x1, y, z], ...(freeR ? [[x1, y - dn, z]] : [])];
+      else pts = cant ? [[-sup - 0.9, y, z], [L - c, y, z], [L - c, y - dn, z]] : [[x0, y - dn, z], [x0, y, z], [x1, y, z], [x1, y - dn, z]];
+      bar(T, g, M.top, pts, ly.d, 3.5 * ly.d);
     }
   });
   const lw = b - 2 * c - ld, lh = h - 2 * c - ld;
   const pos = [];
-  for (let x = 0.05; x <= L - 0.04 && pos.length < 160; x += lk.s / 1000) pos.push([x, h / 2, 0]);
+  const step = Math.max(lk.s / 1000, L / 150);
+  for (let x = 0.05; x <= L - 0.04 && pos.length < 160; x += step) pos.push([x, h / 2, 0]);
   links(T, g, M.link, lw, lh, lk.d, pos, "x");
   return { size: Math.max(L, 1.5), centre: [L / 2, h / 2, 0], legend: [["Bottom " + (d.bottom || ""), COL.bottom], ["Top " + (d.top || ""), COL.top], ["Links " + (d.links || ""), COL.link]], axis: "x", len: L };
 }
+
 
 function columnModel(T, g, M, r) {
   const i = r.inputs, d = r.outputs.detail || {};

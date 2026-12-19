@@ -49,11 +49,18 @@ const ELEMENTS = [
     { id: "rc-beam", icon: "▬", name: "Beam", fields: [
       num("b", "Width b", 300, "mm"), num("h", "Depth h", 600, "mm"), num("cover", "Cover", 30, "mm"), num("link", "Link Ø", 10, "mm"), sel("grade", "Concrete", conc, defConc),
       num("fy", "Steel fy (blank = code default)", null, "N/mm²"), num("M_sag", "Sagging moment", 200, "kN·m"), num("M_hog", "Hogging moment", 0, "kN·m"), num("V", "Shear force", 150, "kN"),
-      num("span", "Span (cantilever: projection)", 6, "m"), sel("support", "Support condition", [["ss", "Simply supported"], ["cont", "Continuous (end span)"], ["int", "Interior span"], ["cant", "Cantilever"]], "ss"),
-      sel("bot_dia", "Bottom bar size", barOpts(), ""), sel("top_dia", "Top bar size", barOpts(), ""),
+      num("span", "Span (cantilever: projection)", 6, "m"), sel("support", "Support condition", [["ss", "Simply supported"], ["cont", "Continuous (end span)"], ["int", "Interior span"], ["cant", "Cantilever"], ["line", "Continuous beam with overhangs (spans below)"]], "ss"),
+      { k: "spans", label: "Spans left → right (continuous beam)", type: "text", def: "6, 6", help: "e.g. 5, 6.5, 5 – used when support = Continuous beam with overhangs" },
+      num("oh_left", "Left overhang (0 = none)", 0, "m"), num("oh_right", "Right overhang (0 = none)", 0, "m"),
+      { type: "title", label: "Bars – blank = auto. Layer 2 sits inside layer 1 (T2 under T1, B2 above B1)" },
+      sel("top_dia", "Top layer 1 (T1) size", barOpts(), ""), num("top_n", "T1 number", null, "no."),
+      sel("top2_dia", "Top layer 2 (T2) size", barOpts(), ""), num("top2_n", "T2 number (0 = no 2nd layer)", null, "no."),
+      sel("bot_dia", "Bottom layer 1 (B1) size", barOpts(), ""), num("bot_n", "B1 number", null, "no."),
+      sel("bot2_dia", "Bottom layer 2 (B2) size", barOpts(), ""), num("bot2_n", "B2 number (0 = no 2nd layer)", null, "no."),
+      { k: "auto", label: "Auto-design: try every bar size, number, 2nd layer and link until it passes", type: "bool", def: true },
       { type: "title", label: "Loads (optional – if given, M and V are worked out for you)" },
       num("gk", "Dead UDL gk incl. self-weight", null, "kN/m"), num("qk", "Imposed UDL qk", null, "kN/m"),
-      num("Pg", "Dead point load (mid-span / cantilever tip)", null, "kN"), num("Pq", "Imposed point load", null, "kN"),
+      num("Pg", "Dead point load (mid-span / cantilever or overhang tip)", null, "kN"), num("Pq", "Imposed point load", null, "kN"),
       { k: "pt", label: "Show post-tensioning option", type: "bool", def: false },
       num("bf", "Flange width (T-beam, optional)", null, "mm"), num("hf", "Flange depth", null, "mm")], sketch: "beam" },
     { id: "rc-slab", icon: "▤", name: "Slab", fields: [
@@ -209,7 +216,7 @@ function render(r) {
       ${fmt(pt.P_eff_per_strand_kN, 0)} kN effective per strand (after ~20 % losses) · mean precompression ${fmt(pt.precompression_Nmm2, 2)} N/mm²</div>
     ${(pt.notes || []).map((n) => `<div class="small" style="color:#8a5a00;margin-top:3px">• ${esc(n)}</div>`).join("")}
     <div class="small muted" style="margin-top:4px">The rebars above remain as the bonded / ULS steel. Final PT design by a PT specialist.</div></div>` : "";
-  const outputs = Object.entries(r.outputs || {}).filter(([k]) => k !== "post_tensioning").map(([k, v]) => {
+  const outputs = Object.entries(r.outputs || {}).filter(([k]) => !["post_tensioning", "envelope", "analysis", "arrangement"].includes(k)).map(([k, v]) => {
     let txt = v;
     if (v && typeof v === "object") txt = Object.entries(v).map(([a, b]) => `<b>${esc(a)}</b>: ${esc(b && typeof b === "object" ? (b.label ?? JSON.stringify(b)) : (typeof b === "number" ? fmt(b, b % 1 ? 2 : 0) : b))}`).join("<br>");
     else if (typeof v === "number") txt = fmt(v, v % 1 ? 2 : 0);
@@ -231,6 +238,7 @@ function render(r) {
       </div>
       <div>
         ${rebar3d.has3d(r) ? `<div class="card"><h4>3D reinforcement</h4><div id="ds-3d"></div></div>` : ""}
+        ${arrCard(r)}
         ${sketch(r) ? `<div class="card"><h4>Section</h4><div class="sketch">${sketch(r)}</div></div>` : ""}
         ${outputs ? `<div class="card"><h4>Result / detailing</h4>${outputs}</div>` : ""}
         ${ptCard}
@@ -240,6 +248,7 @@ function render(r) {
           <div class="field" style="margin-top:8px"><label>Member mark</label><input type="text" id="ds-member" value="${esc(S.member[r.element] || "")}" placeholder="${{ "rc-beam": "B1", "rc-column": "C1", "pad-footing": "F1", "rc-slab": "S1", "strip-footing": "SF1" }[r.element]}"></div></div>` : ""}
       </div>
     </div>
+    ${envCard(r)}
     <div class="card"><h4>Calculation</h4><div class="steps">${r.steps.map(esc).join("\n")}</div></div>`;
   if (rebar3d.has3d(r)) rebar3d.show($("#ds-3d"), r).catch((e) => console.warn("3D view", e));
   if (DETAILABLE.has(r.element)) {
@@ -253,7 +262,7 @@ function render(r) {
 function sketch(r) {
   const inp = r.inputs || {};
   if (r.element === "steel-member" || r.element === "purlin" || r.element === "base-plate") return steelSketch(inp.section || (r.outputs || {}).section);
-  if (r.element === "rc-beam") { const d = r.outputs.detail || {}; return rcSketch(inp.b, inp.h, inp.cover || 30, d.bottom, d.top, d.links); }
+  if (r.element === "rc-beam") { const d = r.outputs.detail || {}; return rcSketch(inp.b, inp.h, inp.cover || 30, d.bottom, d.top, d.links, d.top_layers, d.bot_layers); }
   if (r.element === "rc-column") { const d = r.outputs.detail || {}; return d.main ? colSketch(inp.b, inp.h, d.main, d.links) : ""; }
   if (r.element === "pad-footing") { const d = r.outputs.detail || {}; return padSketch(d); }
   return "";
@@ -271,16 +280,50 @@ function steelSketch(name) {
     <text x="${W / 2}" y="${H - 6}" text-anchor="middle" font-size="12">${esc(name)}</text></svg>`;
 }
 function barsFrom(label) { const m = String(label || "").match(/(\d+)\s*[YHT]?(\d+)/); return m ? { n: +m[1], d: +m[2] } : null; }
-function rcSketch(b, h, cover, bottom, top, links) {
+function rcSketch(b, h, cover, bottom, top, links, topL, botL) {
   const s = 180 / Math.max(b, h), W = b * s, H = h * s, x0 = 20, y0 = 14, c = cover * s;
-  const bot = barsFrom(bottom), tp = barsFrom(top);
-  const row = (bars, y) => bars ? Array.from({ length: bars.n }, (_, i) => { const x = x0 + c + 6 + (bars.n > 1 ? i * (W - 2 * c - 12) / (bars.n - 1) : (W - 2 * c - 12) / 2); return `<circle cx="${x}" cy="${y}" r="${Math.max(3, bars.d * s / 2)}" fill="#c62828"/>`; }).join("") : "";
-  return `<svg width="${W + 150}" height="${H + 30}"><rect x="${x0}" y="${y0}" width="${W}" height="${H}" fill="#e9edf3" stroke="#1b2433" stroke-width="2"/>
-    <rect x="${x0 + c}" y="${y0 + c}" width="${W - 2 * c}" height="${H - 2 * c}" rx="5" fill="none" stroke="#c62828" stroke-width="1.6"/>
-    ${row(tp, y0 + c + 6)}${row(bot, y0 + H - c - 6)}
-    <text x="${x0 + W + 10}" y="${y0 + 16}" font-size="12">${esc(top || "")}</text><text x="${x0 + W + 10}" y="${y0 + H - 4}" font-size="12">${esc(bottom || "")}</text>
-    <text x="${x0 + W + 10}" y="${y0 + H / 2}" font-size="12">${esc(links || "")}</text>
+  const lay = (L, lab) => (L && L.length ? L.map(([n, d]) => ({ n, d })) : [barsFrom(lab)].filter(Boolean));
+  const tl = lay(topL, top), bl = lay(botL, bottom);
+  const lk = 10 * s;
+  const row = (bars, y, col) => Array.from({ length: bars.n }, (_, i) => { const r = Math.max(3, bars.d * s / 2), w = W - 2 * c - 2 * lk - 2 * r; const x = x0 + c + lk + r + (bars.n > 1 ? i * w / (bars.n - 1) : w / 2); return `<circle cx="${x}" cy="${y}" r="${r}" fill="${col}"/>`; }).join("");
+  const yOf = (L, k, top_) => { const d1 = L[0].d * s, r = L[k].d * s / 2; const off = c + lk + (k ? d1 + Math.max(25 * s, d1) + r : d1 / 2); return top_ ? y0 + off : y0 + H - off; };
+  const tag = (t, y) => `<text x="${x0 + W + 10}" y="${y}" font-size="12">${esc(t)}</text>`;
+  return `<svg width="${W + 170}" height="${H + 30}"><rect x="${x0}" y="${y0}" width="${W}" height="${H}" fill="#e9edf3" stroke="#1b2433" stroke-width="2"/>
+    <rect x="${x0 + c}" y="${y0 + c}" width="${W - 2 * c}" height="${H - 2 * c}" rx="5" fill="none" stroke="#2e7d32" stroke-width="1.6"/>
+    ${tl.map((L, k) => row(L, yOf(tl, k, true), "#1565c0")).join("")}${bl.map((L, k) => row(L, yOf(bl, k, false), "#c62828")).join("")}
+    ${tl.map((L, k) => tag(`T${k + 1}: ${L.n}${state.code === "BS" ? "Y" : "H"}${L.d}`, yOf(tl, k, true) + 4)).join("")}
+    ${bl.map((L, k) => tag(`B${k + 1}: ${L.n}${state.code === "BS" ? "Y" : "H"}${L.d}`, yOf(bl, k, false) + 4)).join("")}
+    ${tag(links || "", y0 + H / 2)}
     <text x="${x0 + W / 2}" y="${y0 + H + 16}" font-size="11" text-anchor="middle">${b} × ${h}</text></svg>`;
+}
+function arrCard(r) {
+  const a = (r.outputs || {}).arrangement; if (!a) return "";
+  const cell = (k, v) => `<div style="padding:6px 8px;border:1px solid #e3e8f0;border-radius:6px"><span class="muted small">${k}</span><br><b>${esc(v || "–")}</b></div>`;
+  return `<div class="card"><h4>Bar arrangement ${r.ok ? "" : '<span class="pill bad">closest found</span>'}</h4>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">${cell("T1 top, outer", a.T1)}${cell("T2 top, inner", a.T2)}${cell("B2 bottom, inner", a.B2)}${cell("B1 bottom, outer", a.B1)}</div>
+    <div class="small muted" style="margin-top:6px">Main steel ≈ ${fmt(a.steel_kg_per_m, 1)} kg/m${(r.outputs.h_required_mm ? ` · passes at h = ${r.outputs.h_required_mm} mm` : "")}</div></div>`;
+}
+function envCard(r) {
+  const e = (r.outputs || {}).envelope; if (!e) return "";
+  const W = 760, H = 230, pad = 34, mid = 118;
+  const X = (x) => pad + (x - e.x0) / (e.x1 - e.x0) * (W - 2 * pad);
+  const Mabs = Math.max(1e-6, ...e.Mmax.map(Math.abs), ...e.Mmin.map(Math.abs));
+  const Y = (m) => mid + m / Mabs * 80;           // sagging drawn below the beam (engineering convention)
+  const path = (arr) => e.x.map((x, i) => `${i ? "L" : "M"}${X(x).toFixed(1)} ${Y(arr[i]).toFixed(1)}`).join(" ");
+  const iMax = e.Mmax.indexOf(Math.max(...e.Mmax)), iMin = e.Mmin.indexOf(Math.min(...e.Mmin));
+  const segs = ((r.outputs.analysis || {}).segments || []);
+  let sn = 0; const rows = segs.map((sg) => `<tr><td>${sg.kind === "span" ? "Span " + (++sn) : (sg.side === "oh_l" ? "Left overhang" : "Right overhang")}</td><td>${fmt(sg.L, 2)} m</td><td>${fmt(sg.kind === "span" ? sg.M_sag : sg.M_hog, 1)} kN·m ${sg.kind === "span" ? "sagging" : "hogging at root"}</td><td>${fmt(sg.V, 1)} kN</td></tr>`).join("");
+  return `<div class="card"><h4>Bending moment envelope (ULS, pattern loading)</h4>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">
+      <line x1="${X(e.x0)}" y1="${mid}" x2="${X(e.x1)}" y2="${mid}" stroke="#1b2433" stroke-width="3"/>
+      ${e.supports.map((x) => `<path d="M${X(x)} ${mid + 2} l-8 13 h16 z" fill="#8d96a3"/>`).join("")}
+      <path d="${path(e.Mmax)} L${X(e.x1)} ${mid} L${X(e.x0)} ${mid} Z" fill="rgba(198,40,40,.14)" stroke="#c62828" stroke-width="1.6"/>
+      <path d="${path(e.Mmin)} L${X(e.x1)} ${mid} L${X(e.x0)} ${mid} Z" fill="rgba(21,101,192,.14)" stroke="#1565c0" stroke-width="1.6"/>
+      <text x="${X(e.x[iMax])}" y="${Y(e.Mmax[iMax]) + 14}" font-size="12" text-anchor="middle" fill="#c62828">+${fmt(e.Mmax[iMax], 1)}</text>
+      <text x="${X(e.x[iMin])}" y="${Y(e.Mmin[iMin]) - 6}" font-size="12" text-anchor="middle" fill="#1565c0">${fmt(e.Mmin[iMin], 1)}</text>
+      <text x="${pad}" y="${H - 6}" font-size="11" fill="#5b6475">Red: sagging (bottom bars) · Blue: hogging (top bars) · kN·m</text>
+    </svg>
+    ${rows ? `<table class="tbl small" style="width:100%;margin-top:6px"><tr><th>Part</th><th>Length</th><th>Design moment</th><th>Max shear</th></tr>${rows}</table>` : ""}</div>`;
 }
 function colSketch(b, h, main, links) {
   const s = 170 / Math.max(b, h), W = b * s, H = h * s, x0 = 20, y0 = 12, c = 40 * s, bars = barsFrom(main);

@@ -110,7 +110,7 @@ class Sketch:
         r.update({k: int(round(v)) for k, v in dims.items()})
         self.rows.append(dxf_engine.finish_bbs_row(r))
 
-    def section_box(self, ox, oy, b, h, cover, lk, top, bot, marks, member, sides=None, label="A", k=None):
+    def section_box(self, ox, oy, b, h, cover, lk, top, bot, marks, member, sides=None, label="A", k=None, top2=None, bot2=None):
         """Rectangular cross-section: concrete, link with corner bends, bars, labels and dimensions."""
         keep = self.k
         self.k = k or (10.0 if max(b, h) <= 700 else 20.0)
@@ -125,6 +125,16 @@ class Sketch:
             return xs
         xt = row(top[0], top[1], oy + h - cover - lk - top[1] / 2) if top else []
         xb = row(bot[0], bot[1], oy + cover + lk + bot[1] / 2) if bot else []
+        if top2 and top:
+            y2 = oy + h - cover - lk - top[1] - max(25, top[1]) - top2[1] / 2
+            x2 = row(top2[0], top2[1], y2)
+            if marks.get("top2"):
+                self.leader((x2[-1], y2), (ox + b + 6 * self.k, y2 - 4 * self.k), marks["top2"])
+        if bot2 and bot:
+            y2 = oy + cover + lk + bot[1] + max(25, bot[1]) + bot2[1] / 2
+            x2 = row(bot2[0], bot2[1], y2)
+            if marks.get("bot2"):
+                self.leader((x2[-1], y2), (ox + b + 6 * self.k, y2 + 4 * self.k), marks["bot2"])
         for (n, d), xs, y, txt in ((top, xt, oy + h - cover - lk - (top or (0, 0))[1] / 2, marks.get("top")),
                                    (bot, xb, oy + cover + lk + (bot or (0, 0))[1] / 2, marks.get("bot"))):
             if xs and txt:
@@ -143,7 +153,129 @@ class Sketch:
 
 
 # ============================================================================ elements
+def _layers(d, key, label):
+    lay = d.get(key)
+    if lay:
+        return [(int(n), int(x)) for n, x in lay]
+    return [_bars(label)]
+
+
 def beam(r: dict, member="B1", family="BS") -> Sketch:
+    if r["inputs"].get("support") == "line":
+        return beam_line(r, member, family)
+    return beam_single(r, member, family)
+
+
+def beam_line(r: dict, member="B1", family="BS") -> Sketch:
+    """Continuous beam with any number of spans and optional end overhangs."""
+    i, d = r["inputs"], r["outputs"]["detail"]
+    S = Sketch(family)
+    b, h, cover = float(d.get("b", 300)), float(d.get("h", 600)), float(d.get("cover", 30))
+    spans = [float(x) * 1000 for x in (i.get("spans") or [6])]
+    ohl, ohr = float(i.get("oh_left") or 0) * 1000, float(i.get("oh_right") or 0) * 1000
+    tl, bl = _layers(d, "top_layers", d.get("top")), _layers(d, "bot_layers", d.get("bottom"))
+    (nt, dt), (nb, db) = tl[0], bl[0]
+    lk, s = _spaced(d.get("links"))
+    sw = 300
+    sup = [0.0]
+    for L in spans:
+        sup.append(sup[-1] + L)
+    x0, x1 = -ohl if ohl else -sw / 2, (sup[-1] + ohr) if ohr else sup[-1] + sw / 2
+    total = x1 - x0
+    S.k = 25.0 if total <= 9000 else 50.0
+    S.line((x0, 0), (x1, 0), L_CONC); S.line((x0, h), (x1, h), L_CONC)
+    S.line((x0, 0), (x0, h), L_CONC); S.line((x1, 0), (x1, h), L_CONC)
+    letters = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    for k, x in enumerate(sup):
+        for dx in (-sw / 2, sw / 2):
+            S.line((x + dx, -14 * S.k), (x + dx, 0), L_CONC); S.line((x + dx, h), (x + dx, h + 8 * S.k), L_CONC)
+        S.line((x, -16 * S.k), (x, h + 16 * S.k), L_GRID)
+        S.bubble(x, h + 20.5 * S.k, letters[k % len(letters)])
+    gap = lambda d1: d1 + max(25, d1)
+    ytop = [h - cover - lk - dt / 2] + ([h - cover - lk - dt - max(25, dt) - tl[1][1] / 2] if len(tl) > 1 else [])
+    ybot = [cover + lk + db / 2] + ([cover + lk + db + max(25, db) + bl[1][1] / 2] if len(bl) > 1 else [])
+    xa, xb_ = x0 + cover, x1 - cover
+    marks = {}
+    calls = []
+    for li, ((n, dia), y) in enumerate(zip(tl, ytop)):
+        dn = min(12 * dia, h - 2 * cover - 2 * lk - (gap(dt) if li else 0))
+        pts = ([(xa, y - dn)] if ohl else []) + [(xa, y), (xb_, y)] + ([(xb_, y - dn)] if ohr else [])
+        S.pl(pts, L_BAR)
+        m, ct = S.callup(n, dia, pos="T" + str(li + 1))
+        A = xb_ - xa + dia
+        if ohl and ohr:
+            S.schedule(member, m, dia, n, "21", A=dn + dia / 2, B=A, C=dn + dia / 2)
+        elif ohl or ohr:
+            S.schedule(member, m, dia, n, "11", A=A, B=dn + dia / 2)
+        else:
+            S.schedule(member, m, dia, n, "00", A=A)
+        marks["top" if li == 0 else "top2"] = ct; calls.append(("T", li, ct, y))
+    for li, ((n, dia), y) in enumerate(zip(bl, ybot)):
+        S.pl([(xa, y), (xb_, y)], L_BAR)
+        m, cb = S.callup(n, dia, pos="B" + str(li + 1))
+        S.schedule(member, m, dia, n, "00", A=xb_ - xa)
+        marks["bot" if li == 0 else "bot2"] = cb; calls.append(("B", li, cb, y))
+    # links between support faces and along overhangs
+    n_l = 0
+    xs_l = []
+    edges = [(x0 + 50 if ohl else None, sup[0] - sw / 2 - 50 if ohl else None)]
+    zones = []
+    if ohl:
+        zones.append((x0 + cover + 50, -sw / 2 - 50))
+    for a_, b_ in zip(sup, sup[1:]):
+        zones.append((a_ + sw / 2 + 50, b_ - sw / 2 - 50))
+    if ohr:
+        zones.append((sup[-1] + sw / 2 + 50, x1 - cover - 50))
+    for z0, z1 in zones:
+        if z1 <= z0:
+            continue
+        k = int((z1 - z0) // s) + 1
+        for j in range(k):
+            xs_l.append(z0 + j * s)
+        n_l += k
+    for x in xs_l:
+        S.line((x, cover + lk / 2), (x, h - cover - lk / 2), L_LINK)
+    m_l, cl = S.callup(n_l, lk, s)
+    S.schedule(member, m_l, lk, n_l, "51", A=b - 2 * cover, B=h - 2 * cover, C=max(10 * lk, 75))
+    marks["link"] = cl
+    # call-ups placed in the longest span, clear of section marks
+    k_long = max(range(len(spans)), key=lambda k: spans[k])
+    sa, sb = sup[k_long], sup[k_long + 1]
+    for idx_, (face, li, txt, y) in enumerate(calls):
+        if face == "B":
+            x = sa + (0.62 + 0.1 * li) * (sb - sa)
+            S.leader((x, y), (x, -(6 + 5 * li) * S.k), txt)
+        else:
+            x = sa + (0.30 - 0.08 * li) * (sb - sa)
+            S.leader((x, y), (x, h + (6 + 5 * li) * S.k), txt)
+    xl = sa + 0.84 * (sb - sa)
+    xl = min(xs_l, key=lambda v: abs(v - xl)) if xs_l else xl
+    S.leader((xl, h / 2), (xl + 3 * S.k, -16 * S.k), cl)
+    # dimensions: overhangs, spans (grid to grid), overall
+    ticks = ([x0] if ohl else []) + sup + ([x1] if ohr else [])
+    for a_, b_ in zip(ticks, ticks[1:]):
+        S.dim_h(a_, b_, -22 * S.k, -14 * S.k)
+    S.dim_h(x0, x1, -28 * S.k, -22 * S.k)
+    S.dim_v(0, h, x1 + 10 * S.k, x1)
+    # sections: A at mid-span of the longest span, B at the worst support (or overhang root)
+    S.cut_hint("A", (sa + sb) / 2, h)
+    xB = (sup[1] if len(sup) > 2 else (0.0 if ohl else sup[-1])) + (sw / 2 + 0.1 * max(spans) if len(sup) > 2 else (-(sw / 2 + 0.3 * ohl) if ohl else sw / 2 + 0.3 * ohr))
+    S.cut_hint("B", xB, h)
+    S.title(f"BEAM {member} – ELEVATION", x0, -36 * S.k)
+    gx = x1 + 70 * S.k
+    t2 = tl[1] if len(tl) > 1 else None; b2 = bl[1] if len(bl) > 1 else None
+    S.section_box(gx, 0, b, h, cover, lk, tl[0], bl[0], marks, member, label="A", top2=t2, bot2=b2)
+    S.section_box(gx + b + 2000, 0, b, h, cover, lk, tl[0], bl[0], marks, member, label="B", top2=t2, bot2=b2)
+    note = f"Links {lk} mm with 135° hooks (BS 8666 shape 51) at {s} mm centres; first link 50 mm from support face."
+    if total > 12000:
+        note += " Bars longer than 12 m: lap 40Ø (tension) – top bars at mid-span, bottom bars over supports."
+    if ohl or ohr:
+        note += " Top bars run continuous over the supports into the overhangs and turn down at the free ends."
+    S.notes = _notes(S, r, cover, note)
+    return S
+
+
+def beam_single(r: dict, member="B1", family="BS") -> Sketch:
     i, d = r["inputs"], r["outputs"]["detail"]
     S = Sketch(family)
     b, h, cover = float(d.get("b", i.get("b", 300))), float(d.get("h", i.get("h", 600))), float(d.get("cover", i.get("cover", 30)))
@@ -190,6 +322,29 @@ def beam(r: dict, member="B1", family="BS") -> Sketch:
         S.pl([(xa, yt - dn), (xa, yt), (xb_, yt), (xb_, yt - dn)], L_BAR)
         S.schedule(member, m_b, db, nb, "21", A=up + db / 2, B=xb_ - xa + db, C=up + db / 2)
         S.schedule(member, m_t, dt, nt, "21", A=dn + dt / 2, B=xb_ - xa + dt, C=dn + dt / 2)
+    # second (inner) layers, same shape as the outer layer, set one bar Ø (min 25) inside
+    tl, bl = _layers(d, "top_layers", d.get("top")), _layers(d, "bot_layers", d.get("bottom"))
+    t2 = tl[1] if len(tl) > 1 else None; b2 = bl[1] if len(bl) > 1 else None
+    extra = {}
+    if t2:
+        n2, d2 = t2; y2 = yt - dt / 2 - max(25, dt) - d2 / 2
+        m2, c2 = S.callup(n2, d2, pos="T2")
+        if cant:
+            la = max(L, 40 * d2); xs, xe = -sw / 2 - la, L - cover - dt - 25
+            dn2 = min(12 * d2, y2 - cover - lk - db - 25)
+            S.pl([(xs, y2), (xe, y2), (xe, y2 - dn2)], L_BAR); S.schedule(member, m2, d2, n2, "11", A=xe - xs, B=dn2)
+        else:
+            xa2, xb2 = x0 + cover + dt + 25, x1 - cover - dt - 25
+            dn2 = min(12 * d2, y2 - cover - lk - db - 25)
+            S.pl([(xa2, y2 - dn2), (xa2, y2), (xb2, y2), (xb2, y2 - dn2)], L_BAR)
+            S.schedule(member, m2, d2, n2, "21", A=dn2 + d2 / 2, B=xb2 - xa2 + d2, C=dn2 + d2 / 2)
+        extra["top2"] = (c2, y2)
+    if b2:
+        n2, d2 = b2; y2 = yb + db / 2 + max(25, db) + d2 / 2
+        m2, c2 = S.callup(n2, d2, pos="B2")
+        xa2, xb2 = (-sw / 2 + cover + 50, L - cover - db - 25) if cant else (x0 + cover + db + 25, x1 - cover - db - 25)
+        S.pl([(xa2, y2), (xb2, y2)], L_BAR); S.schedule(member, m2, d2, n2, "00", A=xb2 - xa2)
+        extra["bot2"] = (c2, y2)
     # links
     f0 = sw / 2 + 50
     f1 = (L - cover - 50) if cant else (L - sw / 2 - 50)
@@ -209,6 +364,10 @@ def beam(r: dict, member="B1", family="BS") -> Sketch:
     S.leader((xb_c, yb), (xb_c, -6 * S.k), cb)
     S.leader((xt_c, yt), (xt_c, h + 6 * S.k), ct)
     S.leader((xl_c, h / 2), (xl_c + 3 * S.k, -11 * S.k), cl)
+    if "top2" in extra:
+        x = xt_c + (0.12 * L if not cant else 0.1 * L); S.leader((x, extra["top2"][1]), (x, h + 11 * S.k), extra["top2"][0])
+    if "bot2" in extra:
+        x = xb_c - 0.14 * L; S.leader((x, extra["bot2"][1]), (x, -11 * S.k), extra["bot2"][0])
     # dimensions: grid-to-grid, then clear span
     S.dim_h(0, L, -19 * S.k, -14 * S.k if not cant else 0)
     if not cant:
@@ -221,9 +380,9 @@ def beam(r: dict, member="B1", family="BS") -> Sketch:
         S.cut_hint("A", L / 2, h); S.cut_hint("B", sw / 2 + 0.12 * L, h)
     S.title(f"BEAM {member} – ELEVATION", x0, -34 * S.k)
     gx = x1 + 70 * S.k
-    marks = {"top": ct, "bot": cb, "link": cl}
-    S.section_box(gx, 0, b, h, cover, lk, (nt, dt), (nb, db), marks, member, label="A")
-    S.section_box(gx + b + 2000, 0, b, h, cover, lk, (nt, dt), (nb, db), marks, member, label="B")
+    marks = {"top": ct, "bot": cb, "link": cl, "top2": extra.get("top2", (None,))[0], "bot2": extra.get("bot2", (None,))[0]}
+    S.section_box(gx, 0, b, h, cover, lk, (nt, dt), (nb, db), marks, member, label="A", top2=t2, bot2=b2)
+    S.section_box(gx + b + 2000, 0, b, h, cover, lk, (nt, dt), (nb, db), marks, member, label="B", top2=t2, bot2=b2)
     S.notes = _notes(S, r, cover, f"Links {lk} mm with 135° hooks (BS 8666 shape 51) at {s} mm centres; first link 50 mm from support face.")
     return S
 
